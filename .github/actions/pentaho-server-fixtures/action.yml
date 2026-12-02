@@ -48,6 +48,16 @@ inputs:
     description: Comma-, space-, tab-, or newline-separated plugin folder names that must contain a nonempty plugin.xml
     required: false
     default: ""
+  server_context:
+    description: >
+      Pentaho Server web application context (e.g. pentaho). When set, PostgreSQL datasources in its
+      META-INF/context.xml that point at localhost are rewritten to db_host and mounted over the original
+    required: false
+    default: ""
+  db_host:
+    description: Host name of the PostgreSQL service used when rewriting localhost datasources
+    required: false
+    default: postgres
   verbose:
     description: Print SQL filenames and generated plugin mounts
     default: "false"
@@ -73,6 +83,9 @@ runs:
         REGISTRY_USERNAME: ${{ inputs.registry_username }}
         REGISTRY_PASSWORD: ${{ inputs.registry_password }}
         SQL_OUTPUT_DIR: ${{ runner.temp }}/pentaho-server-sql
+        SERVER_CONTEXT: ${{ inputs.server_context }}
+        DB_HOST: ${{ inputs.db_host }}
+        CONTEXT_OUTPUT_DIR: ${{ runner.temp }}/pentaho-server-context
         VERBOSE: ${{ inputs.verbose }}
       run: bash "$GITHUB_ACTION_PATH/extract-sql.sh"
 
@@ -85,5 +98,7 @@ runs:
         LOGS_PATH: ${{ inputs.logs_path }}
         REQUIRED_PLUGINS: ${{ inputs.required_plugins }}
         SQL_SOURCE_DIR: ${{ runner.temp }}/pentaho-server-sql
+        SERVER_CONTEXT: ${{ inputs.server_context }}
+        CONTEXT_SOURCE_FILE: ${{ runner.temp }}/pentaho-server-context/context.xml
         VERBOSE: ${{ inputs.verbose }}
       run: bash "$GITHUB_ACTION_PATH/stage-fixtures.sh"

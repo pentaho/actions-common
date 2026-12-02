@@ -73,7 +73,15 @@ function stubMain() {
     } else if (args[0] === "create") {
       console.log("sql-container");
     } else if (args[0] === "cp") {
-      fs.cpSync(env.SQL_FIXTURE, args[2], { recursive: true });
+      if (args[1].endsWith("/context.xml")) {
+        if (!env.CONTEXT_FIXTURE) {
+          console.error("Could not find the file");
+          process.exit(1);
+        }
+        fs.copyFileSync(env.CONTEXT_FIXTURE, args[2]);
+      } else {
+        fs.cpSync(env.SQL_FIXTURE, args[2], { recursive: true });
+      }
     } else if (args[0] === "logs") {
       console.log("service console output");
     }
@@ -624,6 +632,112 @@ describe("WorkflowScripts", () => {
   test("test_invalid_plugin_name_fails", () => {
     w.plugin("bad,name");
     assert.ok(w.stage({ success: false }).includes("Invalid plugin"));
+  });
+
+  function contextFixture(jdbcHost) {
+    const file = path.join(w.base, "context-fixture.xml");
+    fs.writeFileSync(file, [
+      "<Context>",
+      `  <Resource name="jdbc/Hibernate" url="jdbc:postgresql://${jdbcHost}:5432/hibernate"/>`,
+      `  <Resource name="jdbc/Quartz" url="jdbc:postgresql://${jdbcHost}/quartz"/>`,
+      "  <Resource name=\"jdbc/SampleData\" url=\"jdbc:hsqldb:hsql://localhost/sampledata\"/>",
+      "</Context>",
+    ].join("\n"));
+    return file;
+  }
+
+  function extractContext(env = {}) {
+    return w.extract({
+      SERVER_CONTEXT: "pentaho",
+      CONTEXT_OUTPUT_DIR: path.join(w.base, "context"),
+      ...env,
+    });
+  }
+
+  test("test_context_localhost_datasources_point_at_db_host", async t => {
+    for (const host of ["localhost", "127.0.0.1"]) {
+      subtest(`host=${host}`, () => {
+        extractContext({ CONTEXT_FIXTURE: contextFixture(host) });
+        const cp = w.commands("docker").filter(c => c.args[0] === "cp").at(-1);
+        assert.equal(cp.args[1], "sql-container:/opt/server/tomcat/webapps/pentaho/META-INF/context.xml");
+        const context = fs.readFileSync(path.join(w.base, "context/context.xml"), "utf8");
+        assert.ok(context.includes("jdbc:postgresql://postgres:5432/hibernate"));
+        assert.ok(context.includes("jdbc:postgresql://postgres/quartz"));
+        assert.ok(context.includes("jdbc:hsqldb:hsql://localhost/sampledata"));
+        assert.ok(!context.includes(`jdbc:postgresql://${host}`));
+      });
+    }
+  });
+
+  test("test_context_db_host_is_configurable", () => {
+    extractContext({ CONTEXT_FIXTURE: contextFixture("localhost"), DB_HOST: "repository-db" });
+    const context = fs.readFileSync(path.join(w.base, "context/context.xml"), "utf8");
+    assert.ok(context.includes("jdbc:postgresql://repository-db:5432/hibernate"));
+  });
+
+  test("test_context_without_localhost_datasources_is_not_staged", () => {
+    const text = extractContext({ CONTEXT_FIXTURE: contextFixture("${pg_host}") });
+    assert.ok(text.includes("No localhost PostgreSQL datasources"));
+    assert.ok(!fs.existsSync(path.join(w.base, "context/context.xml")));
+  });
+
+  test("test_missing_context_warns_and_clears_stale_output", () => {
+    fs.mkdirSync(path.join(w.base, "context"), { recursive: true });
+    fs.writeFileSync(path.join(w.base, "context/context.xml"), "stale");
+    assert.ok(extractContext().includes("::warning::"));
+    assert.ok(!fs.existsSync(path.join(w.base, "context/context.xml")));
+    assert.equal(w.outputs().server_image, SERVER_IMAGE_DIGEST);
+  });
+
+  test("test_context_is_skipped_without_server_context", () => {
+    w.extract({ CONTEXT_FIXTURE: contextFixture("localhost") });
+    assert.equal(w.commands("docker").filter(c => c.args[0] === "cp").length, 1);
+  });
+
+  test("test_invalid_context_or_db_host_is_rejected", async t => {
+    for (const env of [{ SERVER_CONTEXT: "../pentaho" }, { SERVER_CONTEXT: "a b" },
+      { DB_HOST: "post#gres" }, { DB_HOST: "-postgres" }]) {
+      subtest(`env=${JSON.stringify(env)}`, () => {
+        assert.ok(extractContext({ success: false, ...env }).includes("::error::Invalid"));
+        assert.ok(!fs.existsSync(w.log) || !w.commands("docker").some(c => c.args[0] === "pull"));
+      });
+    }
+  });
+
+  test("test_staged_context_is_mounted_read_only", () => {
+    const source = contextFixture("postgres");
+    w.stage({ SERVER_CONTEXT: "pentaho", CONTEXT_SOURCE_FILE: source, PLUGIN_PATH: "/opt/server/pentaho-solutions/system/" });
+    const mounts = w.outputs().mounts;
+    assert.equal(mounts.split("--mount").length - 1, 2);
+    assert.ok(mounts.includes("--mount type=bind,source=/cache/owner/repo/123/tomcat/context.xml,"
+      + "target=/opt/server/tomcat/webapps/pentaho/META-INF/context.xml,readonly"));
+    assert.equal(fs.readFileSync(path.join(w.base, "volume/tomcat/context.xml"), "utf8"),
+      fs.readFileSync(source, "utf8"));
+  });
+
+  test("test_missing_context_source_adds_no_mount", () => {
+    fs.mkdirSync(path.join(w.base, "volume/tomcat"), { recursive: true });
+    fs.writeFileSync(path.join(w.base, "volume/tomcat/context.xml"), "stale");
+    w.stage({ SERVER_CONTEXT: "pentaho", CONTEXT_SOURCE_FILE: path.join(w.base, "missing.xml") });
+    assert.equal(w.outputs().mounts.split("--mount").length - 1, 1);
+    assert.ok(!fs.existsSync(path.join(w.base, "volume/tomcat/context.xml")));
+  });
+
+  test("test_invalid_context_name_fails_staging", () => {
+    const text = w.stage({ success: false, SERVER_CONTEXT: "bad,name", CONTEXT_SOURCE_FILE: contextFixture("postgres") });
+    assert.ok(text.includes("Invalid server context"));
+  });
+
+  test("test_fixtures_receive_server_context", () => {
+    const action = fs.readFileSync(path.join(ACTIONS, "pentaho-server-fixtures/action.yml"), "utf8");
+    const workflow = fs.readFileSync(path.join(ROOT, ".github/workflows/integration-tests-npm.yml"), "utf8");
+    const fixtures = workflow.slice(indexOf(workflow, "name: Stage Pentaho Server fixtures"), indexOf(workflow, "\n  tests:"));
+    assert.ok(fixtures.includes("server_context: ${{ inputs.server_context }}"));
+    assert.ok(fixtures.includes("db_host: postgres"));
+    assert.ok(workflow.includes("\n      postgres:\n"));
+    assert.ok(action.includes("SERVER_CONTEXT: ${{ inputs.server_context }}"));
+    assert.ok(action.includes("CONTEXT_SOURCE_FILE: ${{ runner.temp }}/pentaho-server-context/context.xml"));
+    assert.ok(action.includes("CONTEXT_OUTPUT_DIR: ${{ runner.temp }}/pentaho-server-context"));
   });
 
   test("test_maven_flags_and_multiline_directives", async t => {

@@ -13,6 +13,10 @@
 #
 # Copies the Pentaho repository PostgreSQL scripts shipped in the Pentaho Server image,
 # so the database always matches the server version under test.
+#
+# When SERVER_CONTEXT is set, also copies the web application's META-INF/context.xml and, if its
+# PostgreSQL datasources point at localhost, rewrites them to DB_HOST into CONTEXT_OUTPUT_DIR.
+# The repository database runs as a separate service, so localhost is unreachable from the server.
 set -euo pipefail
 
 : "${SERVER_IMAGE:?SERVER_IMAGE is required}"
@@ -24,6 +28,20 @@ server_home="${server_home%/pentaho-solutions/system}"
 SERVER_SQL_PATH="${SERVER_SQL_PATH:-$server_home/data/postgresql}"
 REGISTRY_USERNAME="${REGISTRY_USERNAME:-}"
 REGISTRY_PASSWORD="${REGISTRY_PASSWORD:-}"
+SERVER_CONTEXT="${SERVER_CONTEXT:-}"
+DB_HOST="${DB_HOST:-postgres}"
+
+if [[ -n "$SERVER_CONTEXT" ]]; then
+  : "${CONTEXT_OUTPUT_DIR:?CONTEXT_OUTPUT_DIR is required when SERVER_CONTEXT is set}"
+  if [[ ! "$SERVER_CONTEXT" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
+    echo "::error::Invalid server context: $SERVER_CONTEXT"
+    exit 1
+  fi
+  if [[ ! "$DB_HOST" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+    echo "::error::Invalid database host: $DB_HOST"
+    exit 1
+  fi
+fi
 
 if ! command -v docker >/dev/null 2>&1 || ! docker version >/dev/null 2>&1; then
   echo "::error::Docker is not available in this job; it is needed to read the SQL scripts from $SERVER_IMAGE."
@@ -115,5 +133,23 @@ fi
 echo "Copied $(find "$SQL_OUTPUT_DIR" -maxdepth 1 -name '*.sql' | wc -l | tr -d ' ') Postgres init scripts from $resolved_image:$SERVER_SQL_PATH"
 if [[ "${VERBOSE:-false}" == true ]]; then
   ls -1 "$SQL_OUTPUT_DIR"
+fi
+
+if [[ -n "$SERVER_CONTEXT" ]]; then
+  context_path="$server_home/tomcat/webapps/$SERVER_CONTEXT/META-INF/context.xml"
+  localhost_url='jdbc:postgresql://(localhost|127\.0\.0\.1)([:/])'
+  mkdir -p "$CONTEXT_OUTPUT_DIR"
+  rm -f "${CONTEXT_OUTPUT_DIR%/}/context.xml"
+  if ! docker cp "$container_id:$context_path" "$extract_dir/context.xml" >/dev/null 2>&1 || [[ ! -s "$extract_dir/context.xml" ]]; then
+    echo "::warning::'$context_path' not found in $resolved_image; the server keeps its bundled datasources."
+  elif grep -Eq "$localhost_url" "$extract_dir/context.xml"; then
+    sed -E "s#${localhost_url}#jdbc:postgresql://${DB_HOST}\\2#g" "$extract_dir/context.xml" > "${CONTEXT_OUTPUT_DIR%/}/context.xml"
+    echo "Pointed the PostgreSQL datasources of $context_path at $DB_HOST"
+    if [[ "${VERBOSE:-false}" == true ]]; then
+      grep -Eo 'jdbc:postgresql://[^"]*' "${CONTEXT_OUTPUT_DIR%/}/context.xml" | sort -u
+    fi
+  else
+    echo "No localhost PostgreSQL datasources in $context_path; the server keeps its bundled datasources."
+  fi
 fi
 printf 'server_image=%s\n' "$resolved_image" >> "$GITHUB_OUTPUT"

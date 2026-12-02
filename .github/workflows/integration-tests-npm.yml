@@ -311,6 +311,8 @@ jobs:
           registry_username: ${{ secrets.PENTAHO_CICD_ONE_USER }}
           registry_password: ${{ secrets.PENTAHO_CICD_ONE_KEY }}
           required_plugins: ${{ inputs.required_plugins }}
+          server_context: ${{ inputs.server_context }}
+          db_host: postgres
           verbose: ${{ inputs.verbose }}
 
   tests:

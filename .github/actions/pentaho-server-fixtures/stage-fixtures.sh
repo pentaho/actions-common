@@ -15,6 +15,7 @@
 #   postgres/                    Pentaho repository SQL scripts (Postgres init scripts)
 #   logs/                        Pentaho Server Tomcat logs and collected service logs
 #   pentaho-solutions/system/<p> Plugins mounted into the Pentaho Server
+#   tomcat/context.xml           Optional web application context.xml with rewritten datasources
 set -euo pipefail
 
 : "${VOLUME_DIR:?VOLUME_DIR is required}"
@@ -25,6 +26,8 @@ server_home="${PLUGIN_PATH%/}"
 server_home="${server_home%/pentaho-solutions/system}"
 LOGS_PATH="${LOGS_PATH:-$server_home/tomcat/logs}"
 REQUIRED_PLUGINS="${REQUIRED_PLUGINS:-}"
+SERVER_CONTEXT="${SERVER_CONTEXT:-}"
+CONTEXT_SOURCE_FILE="${CONTEXT_SOURCE_FILE:-}"
 
 host_root="${HOST_VOLUME_PATH%/}"
 system_dir="${VOLUME_DIR%/}/pentaho-solutions/system"
@@ -80,6 +83,19 @@ for plugin in ${plugins[@]+"${plugins[@]}"}; do
   fi
   mounts+=" --mount type=bind,source=${host_root}/pentaho-solutions/system/${plugin},target=${PLUGIN_PATH%/}/${plugin}"
 done
+
+rm -f "${VOLUME_DIR%/}/tomcat/context.xml"
+if [[ -n "$SERVER_CONTEXT" && -n "$CONTEXT_SOURCE_FILE" && -s "$CONTEXT_SOURCE_FILE" ]]; then
+  if [[ ! "$SERVER_CONTEXT" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
+    echo "::error::Invalid server context: $SERVER_CONTEXT"
+    exit 1
+  fi
+  mkdir -p "${VOLUME_DIR%/}/tomcat"
+  cp "$CONTEXT_SOURCE_FILE" "${VOLUME_DIR%/}/tomcat/context.xml"
+  chmod a+r "${VOLUME_DIR%/}/tomcat/context.xml"
+  mounts+=" --mount type=bind,source=${host_root}/tomcat/context.xml,target=${server_home}/tomcat/webapps/${SERVER_CONTEXT}/META-INF/context.xml,readonly"
+  echo "Staged $SERVER_CONTEXT context.xml with rewritten PostgreSQL datasources"
+fi
 
 plugins_csv="$(IFS=,; echo "${plugins[*]-}")"
 
