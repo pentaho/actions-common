@@ -16,6 +16,7 @@
 #   logs/                        Pentaho Server Tomcat logs and collected service logs
 #   pentaho-solutions/system/<p> Plugins mounted into the Pentaho Server
 #   tomcat/context.xml           Optional web application context.xml with rewritten datasources
+#   server/server.properties     Optional server.properties with a rewritten fully-qualified-server-url
 set -euo pipefail
 
 : "${VOLUME_DIR:?VOLUME_DIR is required}"
@@ -28,6 +29,7 @@ LOGS_PATH="${LOGS_PATH:-$server_home/tomcat/logs}"
 REQUIRED_PLUGINS="${REQUIRED_PLUGINS:-}"
 SERVER_CONTEXT="${SERVER_CONTEXT:-}"
 CONTEXT_SOURCE_FILE="${CONTEXT_SOURCE_FILE:-}"
+SERVER_PROPERTIES_SOURCE_FILE="${SERVER_PROPERTIES_SOURCE_FILE:-}"
 
 host_root="${HOST_VOLUME_PATH%/}"
 system_dir="${VOLUME_DIR%/}/pentaho-solutions/system"
@@ -95,6 +97,15 @@ if [[ -n "$SERVER_CONTEXT" && -n "$CONTEXT_SOURCE_FILE" && -s "$CONTEXT_SOURCE_F
   chmod a+r "${VOLUME_DIR%/}/tomcat/context.xml"
   mounts+=" --mount type=bind,source=${host_root}/tomcat/context.xml,target=${server_home}/tomcat/webapps/${SERVER_CONTEXT}/META-INF/context.xml,readonly"
   echo "Staged $SERVER_CONTEXT context.xml with rewritten PostgreSQL datasources"
+fi
+
+rm -f "${VOLUME_DIR%/}/server/server.properties"
+if [[ -n "$SERVER_PROPERTIES_SOURCE_FILE" && -s "$SERVER_PROPERTIES_SOURCE_FILE" ]]; then
+  mkdir -p "${VOLUME_DIR%/}/server"
+  cp "$SERVER_PROPERTIES_SOURCE_FILE" "${VOLUME_DIR%/}/server/server.properties"
+  chmod a+r "${VOLUME_DIR%/}/server/server.properties"
+  mounts+=" --mount type=bind,source=${host_root}/server/server.properties,target=${PLUGIN_PATH%/}/server.properties,readonly"
+  echo "Staged server.properties with a localhost fully-qualified-server-url"
 fi
 
 plugins_csv="$(IFS=,; echo "${plugins[*]-}")"

@@ -51,7 +51,9 @@ inputs:
   server_context:
     description: >
       Pentaho Server web application context (e.g. pentaho). When set, PostgreSQL datasources in its
-      META-INF/context.xml that point at localhost are rewritten to db_host and mounted over the original
+      META-INF/context.xml that point at localhost are rewritten to db_host and mounted over the original,
+      and a non-localhost fully-qualified-server-url host in pentaho-solutions/system/server.properties
+      is rewritten to localhost and mounted over the original
     required: false
     default: ""
   db_host:
@@ -100,5 +102,6 @@ runs:
         SQL_SOURCE_DIR: ${{ runner.temp }}/pentaho-server-sql
         SERVER_CONTEXT: ${{ inputs.server_context }}
         CONTEXT_SOURCE_FILE: ${{ runner.temp }}/pentaho-server-context/context.xml
+        SERVER_PROPERTIES_SOURCE_FILE: ${{ runner.temp }}/pentaho-server-context/server.properties
         VERBOSE: ${{ inputs.verbose }}
       run: bash "$GITHUB_ACTION_PATH/stage-fixtures.sh"

@@ -79,6 +79,12 @@ function stubMain() {
           process.exit(1);
         }
         fs.copyFileSync(env.CONTEXT_FIXTURE, args[2]);
+      } else if (args[1].endsWith("/server.properties")) {
+        if (!env.SERVER_PROPERTIES_FIXTURE) {
+          console.error("Could not find the file");
+          process.exit(1);
+        }
+        fs.copyFileSync(env.SERVER_PROPERTIES_FIXTURE, args[2]);
       } else {
         fs.cpSync(env.SQL_FIXTURE, args[2], { recursive: true });
       }
@@ -658,7 +664,7 @@ describe("WorkflowScripts", () => {
     for (const host of ["localhost", "127.0.0.1"]) {
       subtest(`host=${host}`, () => {
         extractContext({ CONTEXT_FIXTURE: contextFixture(host) });
-        const cp = w.commands("docker").filter(c => c.args[0] === "cp").at(-1);
+        const cp = w.commands("docker").filter(c => c.args[0] === "cp" && c.args[1].endsWith("/context.xml")).at(-1);
         assert.equal(cp.args[1], "sql-container:/opt/server/tomcat/webapps/pentaho/META-INF/context.xml");
         const context = fs.readFileSync(path.join(w.base, "context/context.xml"), "utf8");
         assert.ok(context.includes("jdbc:postgresql://postgres:5432/hibernate"));
@@ -728,6 +734,73 @@ describe("WorkflowScripts", () => {
     assert.ok(text.includes("Invalid server context"));
   });
 
+  function serverPropertiesFixture(url) {
+    const file = path.join(w.base, "server-fixture.properties");
+    fs.writeFileSync(file, [
+      "# fully-qualified-server-url=http://commented:8080/pentaho/",
+      `fully-qualified-server-url=${url}`,
+      "locale-language=en",
+    ].join("\n") + "\n");
+    return file;
+  }
+
+  test("test_server_url_host_points_at_localhost", async t => {
+    for (const [url, expected] of [
+      ["http://pas:8080/sample/", "http://localhost:8080/sample/"],
+      ["http\\://pas\\:8080/sample/", "http\\://localhost\\:8080/sample/"],
+      ["https://server.example.com/pentaho/", "https://localhost/pentaho/"],
+    ]) {
+      subtest(`url=${url}`, () => {
+        const text = extractContext({ SERVER_PROPERTIES_FIXTURE: serverPropertiesFixture(url) });
+        const cp = w.commands("docker").filter(c => c.args[0] === "cp" && c.args[1].endsWith("/server.properties")).at(-1);
+        assert.equal(cp.args[1], "sql-container:/opt/server/pentaho-solutions/system/server.properties");
+        assert.ok(text.includes("at localhost"), text);
+        const properties = fs.readFileSync(path.join(w.base, "context/server.properties"), "utf8");
+        assert.ok(properties.includes(`\nfully-qualified-server-url=${expected}\n`), properties);
+        assert.ok(properties.includes("# fully-qualified-server-url=http://commented:8080/pentaho/"));
+        assert.ok(properties.includes("locale-language=en"));
+      });
+    }
+  });
+
+  test("test_localhost_server_url_is_not_staged", async t => {
+    for (const url of ["http://localhost:8080/pentaho/", "http://127.0.0.1:8080/pentaho/"]) {
+      subtest(`url=${url}`, () => {
+        fs.mkdirSync(path.join(w.base, "context"), { recursive: true });
+        fs.writeFileSync(path.join(w.base, "context/server.properties"), "stale");
+        const text = extractContext({ SERVER_PROPERTIES_FIXTURE: serverPropertiesFixture(url) });
+        assert.ok(text.includes("No non-localhost fully-qualified-server-url"), text);
+        assert.ok(!fs.existsSync(path.join(w.base, "context/server.properties")));
+      });
+    }
+  });
+
+  test("test_missing_server_properties_warns", () => {
+    const text = extractContext({ CONTEXT_FIXTURE: contextFixture("localhost") });
+    assert.ok(text.includes("::warning::'/opt/server/pentaho-solutions/system/server.properties' not found"), text);
+    assert.ok(!fs.existsSync(path.join(w.base, "context/server.properties")));
+    assert.ok(fs.existsSync(path.join(w.base, "context/context.xml")));
+  });
+
+  test("test_staged_server_properties_is_mounted_read_only", () => {
+    const source = serverPropertiesFixture("http://localhost:8080/sample/");
+    w.stage({ SERVER_PROPERTIES_SOURCE_FILE: source, PLUGIN_PATH: "/opt/server/pentaho-solutions/system/" });
+    const mounts = w.outputs().mounts;
+    assert.equal(mounts.split("--mount").length - 1, 2);
+    assert.ok(mounts.includes("--mount type=bind,source=/cache/owner/repo/123/server/server.properties,"
+      + "target=/opt/server/pentaho-solutions/system/server.properties,readonly"));
+    assert.equal(fs.readFileSync(path.join(w.base, "volume/server/server.properties"), "utf8"),
+      fs.readFileSync(source, "utf8"));
+  });
+
+  test("test_missing_server_properties_source_adds_no_mount", () => {
+    fs.mkdirSync(path.join(w.base, "volume/server"), { recursive: true });
+    fs.writeFileSync(path.join(w.base, "volume/server/server.properties"), "stale");
+    w.stage({ SERVER_PROPERTIES_SOURCE_FILE: path.join(w.base, "missing.properties") });
+    assert.equal(w.outputs().mounts.split("--mount").length - 1, 1);
+    assert.ok(!fs.existsSync(path.join(w.base, "volume/server/server.properties")));
+  });
+
   test("test_fixtures_receive_server_context", () => {
     const action = fs.readFileSync(path.join(ACTIONS, "pentaho-server-fixtures/action.yml"), "utf8");
     const workflow = fs.readFileSync(path.join(ROOT, ".github/workflows/integration-tests-npm.yml"), "utf8");
@@ -737,6 +810,7 @@ describe("WorkflowScripts", () => {
     assert.ok(workflow.includes("\n      postgres:\n"));
     assert.ok(action.includes("SERVER_CONTEXT: ${{ inputs.server_context }}"));
     assert.ok(action.includes("CONTEXT_SOURCE_FILE: ${{ runner.temp }}/pentaho-server-context/context.xml"));
+    assert.ok(action.includes("SERVER_PROPERTIES_SOURCE_FILE: ${{ runner.temp }}/pentaho-server-context/server.properties"));
     assert.ok(action.includes("CONTEXT_OUTPUT_DIR: ${{ runner.temp }}/pentaho-server-context"));
   });
 

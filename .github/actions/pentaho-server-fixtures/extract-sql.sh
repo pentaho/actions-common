@@ -17,6 +17,11 @@
 # When SERVER_CONTEXT is set, also copies the web application's META-INF/context.xml and, if its
 # PostgreSQL datasources point at localhost, rewrites them to DB_HOST into CONTEXT_OUTPUT_DIR.
 # The repository database runs as a separate service, so localhost is unreachable from the server.
+#
+# It also copies pentaho-solutions/system/server.properties and, if its fully-qualified-server-url
+# names a host other than localhost, rewrites that host to localhost into CONTEXT_OUTPUT_DIR.
+# The server calls itself through that URL (e.g. CGG chart rendering for PDF exports), and an
+# image-specific host name does not resolve on the service network.
 set -euo pipefail
 
 : "${SERVER_IMAGE:?SERVER_IMAGE is required}"
@@ -150,6 +155,24 @@ if [[ -n "$SERVER_CONTEXT" ]]; then
     fi
   else
     echo "No localhost PostgreSQL datasources in $context_path; the server keeps its bundled datasources."
+  fi
+
+  properties_path="$server_home/pentaho-solutions/system/server.properties"
+  # Captures the key and scheme (`://` may be escaped as `\://`), the host and the rest of the URL.
+  server_url='^([[:space:]]*fully-qualified-server-url[[:space:]]*[=:][[:space:]]*[A-Za-z][A-Za-z0-9+.-]*\\?://)([^/:\\[:space:]]+)(.*)$'
+  rm -f "${CONTEXT_OUTPUT_DIR%/}/server.properties"
+  if ! docker cp "$container_id:$properties_path" "$extract_dir/server.properties" >/dev/null 2>&1 ||
+     [[ ! -s "$extract_dir/server.properties" ]]; then
+    echo "::warning::'$properties_path' not found in $resolved_image; the server keeps its bundled server URL."
+  elif host="$(sed -nE "s#${server_url}#\\2#p" "$extract_dir/server.properties" | tail -n 1)" &&
+       [[ -n "$host" && "$host" != localhost && "$host" != 127.0.0.1 ]]; then
+    sed -E "s#${server_url}#\\1localhost\\3#" "$extract_dir/server.properties" > "${CONTEXT_OUTPUT_DIR%/}/server.properties"
+    echo "Pointed the fully-qualified-server-url of $properties_path from $host at localhost"
+    if [[ "${VERBOSE:-false}" == true ]]; then
+      grep -E '^[[:space:]]*fully-qualified-server-url' "${CONTEXT_OUTPUT_DIR%/}/server.properties"
+    fi
+  else
+    echo "No non-localhost fully-qualified-server-url in $properties_path; the server keeps its bundled server URL."
   fi
 fi
 printf 'server_image=%s\n' "$resolved_image" >> "$GITHUB_OUTPUT"
