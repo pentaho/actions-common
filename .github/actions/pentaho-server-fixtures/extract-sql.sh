@@ -159,7 +159,7 @@ if [[ -n "$SERVER_CONTEXT" ]]; then
 
   properties_path="$server_home/pentaho-solutions/system/server.properties"
   # Captures the key and scheme (`://` may be escaped as `\://`), the host and the rest of the URL.
-  server_url='^([[:space:]]*fully-qualified-server-url[[:space:]]*[=:][[:space:]]*[A-Za-z][A-Za-z0-9+.-]*\\?://)([^/:\\[:space:]]+)(.*)$'
+  server_url='^([[:space:]]*fully-qualified-server-url[[:space:]]*[=:][[:space:]]*[A-Za-z][A-Za-z0-9+.-]*\\?://)(\[[^]]+\]|[^/:\\[:space:]]+)(.*)$'
   rm -f "${CONTEXT_OUTPUT_DIR%/}/server.properties"
   if ! docker cp "$container_id:$properties_path" "$extract_dir/server.properties" >/dev/null 2>&1 ||
      [[ ! -s "$extract_dir/server.properties" ]]; then

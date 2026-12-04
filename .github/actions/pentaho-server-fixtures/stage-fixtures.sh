@@ -100,7 +100,7 @@ if [[ -n "$SERVER_CONTEXT" && -n "$CONTEXT_SOURCE_FILE" && -s "$CONTEXT_SOURCE_F
 fi
 
 rm -f "${VOLUME_DIR%/}/server/server.properties"
-if [[ -n "$SERVER_PROPERTIES_SOURCE_FILE" && -s "$SERVER_PROPERTIES_SOURCE_FILE" ]]; then
+if [[ -n "$SERVER_CONTEXT" && -n "$SERVER_PROPERTIES_SOURCE_FILE" && -s "$SERVER_PROPERTIES_SOURCE_FILE" ]]; then
   mkdir -p "${VOLUME_DIR%/}/server"
   cp "$SERVER_PROPERTIES_SOURCE_FILE" "${VOLUME_DIR%/}/server/server.properties"
   chmod a+r "${VOLUME_DIR%/}/server/server.properties"

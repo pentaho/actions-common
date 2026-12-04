@@ -784,7 +784,11 @@ describe("WorkflowScripts", () => {
 
   test("test_staged_server_properties_is_mounted_read_only", () => {
     const source = serverPropertiesFixture("http://localhost:8080/sample/");
-    w.stage({ SERVER_PROPERTIES_SOURCE_FILE: source, PLUGIN_PATH: "/opt/server/pentaho-solutions/system/" });
+    w.stage({
+      SERVER_CONTEXT: "sample",
+      SERVER_PROPERTIES_SOURCE_FILE: source,
+      PLUGIN_PATH: "/opt/server/pentaho-solutions/system/",
+    });
     const mounts = w.outputs().mounts;
     assert.equal(mounts.split("--mount").length - 1, 2);
     assert.ok(mounts.includes("--mount type=bind,source=/cache/owner/repo/123/server/server.properties,"
@@ -793,10 +797,16 @@ describe("WorkflowScripts", () => {
       fs.readFileSync(source, "utf8"));
   });
 
+  test("test_server_properties_without_server_context_adds_no_mount", () => {
+    w.stage({ SERVER_PROPERTIES_SOURCE_FILE: serverPropertiesFixture("http://localhost:8080/sample/") });
+    assert.equal(w.outputs().mounts.split("--mount").length - 1, 1);
+    assert.ok(!fs.existsSync(path.join(w.base, "volume/server/server.properties")));
+  });
+
   test("test_missing_server_properties_source_adds_no_mount", () => {
     fs.mkdirSync(path.join(w.base, "volume/server"), { recursive: true });
     fs.writeFileSync(path.join(w.base, "volume/server/server.properties"), "stale");
-    w.stage({ SERVER_PROPERTIES_SOURCE_FILE: path.join(w.base, "missing.properties") });
+    w.stage({ SERVER_CONTEXT: "sample", SERVER_PROPERTIES_SOURCE_FILE: path.join(w.base, "missing.properties") });
     assert.equal(w.outputs().mounts.split("--mount").length - 1, 1);
     assert.ok(!fs.existsSync(path.join(w.base, "volume/server/server.properties")));
   });
