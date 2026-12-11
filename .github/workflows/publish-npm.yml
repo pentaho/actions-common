@@ -22,6 +22,16 @@ on:
         required: false
         default: ""
         description: "The version to set for the NPM modules."
+      versioned_ref:
+        type: string
+        required: false
+        default: ""
+        description: "Existing versioned commit or tag to recover: skip versioning and publish its package versions."
+      checkpoint_id:
+        type: string
+        required: false
+        default: "publish-npm-modules"
+        description: "Stable checkpoint ID for this caller and matrix entry. Use a unique ID per invocation when publishing to the same registry in one run."
       dry_run:
         type: boolean
         default: true
@@ -30,6 +40,10 @@ on:
         type: boolean
         default: false
         description: "Indicates if this is a release build."
+    outputs:
+      versioned_commit:
+        description: "Commit containing the package versions used for split publishing."
+        value: ${{ jobs.publish-npm-modules.outputs.versioned_commit }}
 
 env:
   PUBLISH_REGISTRY: //${{ vars.ARTIFACTORY_HOST }}/artifactory/api/npm/${{ inputs.release && 'pntprv-npm-release' || 'pntprv-npm-dev' }}/
@@ -38,15 +52,87 @@ env:
 jobs:
   publish-npm-modules:
     runs-on: [ k8s ]
+    outputs:
+      versioned_commit: ${{ steps.versioned-commit.outputs.commit }}
+    concurrency:
+      group: publish-npm-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
+      queue: max
     container:
       image: ${{ inputs.container_image || vars.PDIA_AC_CONTAINER_IMAGE }}
       credentials:
         username: ${{ secrets.PENTAHO_CICD_ONE_USER }}
         password: ${{ secrets.PENTAHO_CICD_ONE_KEY }}
     steps:
+      - name: Resolve version checkpoint name
+        id: checkpoint-name
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          CHECKPOINT_ID: ${{ inputs.checkpoint_id }}
+          PUBLISH_TARGET: ${{ inputs.release && 'release' || 'dev' }}
+          LC_ALL: C
+        run: |
+          if [[ ! "$CHECKPOINT_ID" =~ ^[A-Za-z0-9_-]+$ ]]; then
+            echo "::error::checkpoint_id must contain only ASCII letters, digits, hyphens, and underscores."
+            exit 1
+          fi
+          printf 'name=npm-versioned-commit-%s-%s\n' "$CHECKPOINT_ID" "$PUBLISH_TARGET" >> "$GITHUB_OUTPUT"
+
+      # Re-runs keep the run's artifacts, so a retry can reuse the commit versioned by an earlier attempt.
+      - name: Download version checkpoint
+        id: checkpoint
+        if: ${{ !inputs.dry_run && github.run_attempt > 1 }}
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ steps.checkpoint-name.outputs.name }}
+          path: ${{ runner.temp }}/npm-version-checkpoint
+          merge-multiple: true
+
+      - name: Restore versioned ref
+        id: recovery
+        shell: bash
+        env:
+          VERSIONED_REF: ${{ inputs.versioned_ref }}
+        run: |
+          checkpoint="$RUNNER_TEMP/npm-version-checkpoint/commit"
+          if [[ -f "$checkpoint" ]]; then
+            VERSIONED_REF=$(cat "$checkpoint")
+            if [[ ! "$VERSIONED_REF" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Invalid version checkpoint commit."
+              exit 1
+            fi
+            echo "checkpoint=true" >> "$GITHUB_OUTPUT"
+            echo "Restored versioned commit $VERSIONED_REF from a previous attempt; versioning is skipped."
+          fi
+          if [[ "$VERSIONED_REF" == *$'\n'* || "$VERSIONED_REF" == *$'\r'* ]]; then
+            echo "::error::versioned_ref must be a single commit or tag."
+            exit 1
+          fi
+          echo "ref=$VERSIONED_REF" >> "$GITHUB_OUTPUT"
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
+          # A preceding release job can update the branch after the workflow starts.
+          ref: ${{ steps.recovery.outputs.ref || (inputs.release && github.ref_type == 'branch' && github.ref || '') }}
+          fetch-depth: 0
+          fetch-tags: true
+          token: ${{ secrets.HV_ACTIONS_GIT_TOKEN }}
+
+      - name: Check whether dev publish needs the branch tip
+        id: dev-checkout
+        if: ${{ !inputs.release && !inputs.dry_run && github.ref_type == 'branch' && steps.recovery.outputs.ref == '' }}
+        shell: bash
+        run: |
+          split=$(node -p "Boolean(require('./package.json').scripts?.['artifactory-version'])")
+          echo "refresh=$split" >> "$GITHUB_OUTPUT"
+
+      - name: Check out latest branch for split dev publish
+        if: ${{ steps.dev-checkout.outputs.refresh == 'true' }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
           fetch-depth: 0
           fetch-tags: true
           token: ${{ secrets.HV_ACTIONS_GIT_TOKEN }}
@@ -71,15 +157,135 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Detect publish mode
+        id: publish-mode
+        shell: bash
+        env:
+          REFRESHED_DEV_BRANCH: ${{ steps.dev-checkout.outputs.refresh }}
+        run: |
+          if node -e "process.exit(require('./package.json').scripts?.['artifactory-version'] ? 0 : 1)"; then
+            node -e "if (!require('./package.json').scripts?.['artifactory-publish']) { console.error('artifactory-version requires an artifactory-publish script.'); process.exit(1); }"
+            echo "split=true" >> "$GITHUB_OUTPUT"
+          else
+            if [[ "$REFRESHED_DEV_BRANCH" == "true" ]]; then
+              echo "::error::The latest branch no longer defines artifactory-version. Start a new publish from that revision."
+              exit 1
+            fi
+            echo "split=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate recovery mode
+        shell: bash
+        env:
+          SPLIT_PUBLISH: ${{ steps.publish-mode.outputs.split }}
+          RECOVERY_REF: ${{ steps.recovery.outputs.ref }}
+        run: |
+          if [[ -n "$RECOVERY_REF" && "$SPLIT_PUBLISH" != "true" ]]; then
+            echo "::error::versioned_ref requires separate artifactory-version and artifactory-publish scripts."
+            exit 1
+          fi
+
+      # Versioning runs separately so artifactory-publish can skip versions already in the registry.
+      - name: Version packages
+        id: version
+        if: ${{ !inputs.dry_run && steps.publish-mode.outputs.split == 'true' && steps.recovery.outputs.ref == '' }}
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          args=()
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            args+=("$RELEASE_VERSION")
+          fi
+          npm run artifactory-version -- "${args[@]}" --force-publish
+
+      # Also runs when versioning failed after pushing, so a retry does not version again.
+      - name: Record versioned commit
+        id: versioned-commit
+        if: ${{ !cancelled() && !inputs.dry_run && steps.publish-mode.outputs.split == 'true' && (steps.recovery.outputs.ref != '' || steps.version.outcome == 'success' || steps.version.outcome == 'failure') }}
+        shell: bash
+        env:
+          VERSION_OUTCOME: ${{ steps.version.outcome }}
+          VERSION_BASE: ${{ steps.version.outputs.base }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          if [[ "$VERSION_OUTCOME" == "failure" && "$commit" == "$VERSION_BASE" ]]; then
+            echo "Versioning failed without creating a commit; nothing to record."
+            exit 0
+          fi
+
+          manifest_paths=(
+            ':(glob)**/package.json' ':(glob)**/package-lock.json'
+            ':(glob)**/npm-shrinkwrap.json' ':(glob)**/lerna.json'
+            ':(exclude,glob)**/node_modules/**'
+          )
+          changed=$(git diff --name-only HEAD -- "${manifest_paths[@]}")
+          untracked=$(git ls-files --others --exclude-standard -- "${manifest_paths[@]}")
+          ignored=$(git ls-files --others --ignored --exclude-standard -- "${manifest_paths[@]}")
+          if [[ -n "$changed$untracked$ignored" ]]; then
+            echo "::error::Package manifests must be committed before recording a version checkpoint or publishing."
+            printf '%s\n' "$changed" "$untracked" "$ignored"
+            exit 1
+          fi
+
+          if ! git fetch --quiet --force origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'; then
+            echo "::error::Cannot fetch origin to verify the versioned commit."
+            exit 1
+          fi
+          if ! refs=$(git ls-remote --heads --tags origin); then
+            echo "::error::Cannot list origin refs to verify the versioned commit."
+            exit 1
+          fi
+          reachable=false
+          while read -r sha ref; do
+            [[ -n "$sha" ]] || continue
+            if git cat-file -e "${sha}^{commit}" 2>/dev/null; then
+              if git merge-base --is-ancestor "$commit" "${sha}^{commit}"; then
+                reachable=true
+                break
+              else
+                result=$?
+                if [[ "$result" != 1 ]]; then
+                  echo "::error::Cannot check whether $commit is reachable from $ref."
+                  exit "$result"
+                fi
+              fi
+            fi
+          done <<< "$refs"
+          if [[ "$reachable" != true ]]; then
+            echo "::error::Versioned commit $commit is not recoverable from a branch or tag on origin. Push it before publishing."
+            exit 1
+          fi
+          if [[ "$VERSION_OUTCOME" == "failure" ]]; then
+            echo "::warning::Versioning failed after pushing $commit. Retry to publish this commit without versioning again."
+          fi
+          mkdir -p "$RUNNER_TEMP/npm-version-checkpoint"
+          printf '%s\n' "$commit" > "$RUNNER_TEMP/npm-version-checkpoint/commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Versioned commit for recovery: \`$commit\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save version checkpoint
+        if: ${{ !cancelled() && steps.versioned-commit.outputs.commit != '' && steps.recovery.outputs.checkpoint != 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.checkpoint-name.outputs.name }}
+          path: ${{ runner.temp }}/npm-version-checkpoint/commit
+          if-no-files-found: error
+          overwrite: true
+
       - name: Build
         run: npm run --if-present build
 
       - name: Publish to registry
         if: ${{ !inputs.dry_run }}
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          SPLIT_PUBLISH: ${{ steps.publish-mode.outputs.split }}
         run: |
-          if [[ -n "${{ inputs.release_version }}" ]]; then
-            npm run --if-present artifactory-publish -- "${{ inputs.release_version }}" --registry https:${{ env.PUBLISH_REGISTRY }}
-          else
-            npm run --if-present artifactory-publish -- --registry https:${{ env.PUBLISH_REGISTRY }}
+          args=()
+          if [[ "$SPLIT_PUBLISH" != "true" && -n "$RELEASE_VERSION" ]]; then
+            args+=("$RELEASE_VERSION")
           fi
+          npm run --if-present artifactory-publish -- "${args[@]}" --registry "https:${PUBLISH_REGISTRY}" --force-publish

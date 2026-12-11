@@ -117,6 +117,39 @@ jobs:
 > **⚠️ Legacy workflow, kept for backward compatibility only.** New and existing NPM projects should migrate to [`pr-npm.yml`](#4-pr-npmyml--npm-pull-request-workflow), [`merge-npm.yml`](#5-merge-npmyml--npm-merge-workflow), and [`release-npm.yml`](#6-release-npmyml--npm-release-workflow) instead. `publish-npm.yml` is not actively developed further and may be removed in a future major version.
 
 Builds and publishes NPM packages to Artifactory. Supports both dev and release registries, and can be run as a dry-run to validate without publishing.
+The publish step always passes `--force-publish` to `artifactory-publish`, for both registries and with or without an explicit version.
+Concurrent runs for the same repository and ref are queued, not run in parallel.
+
+#### Idempotent publishing (optional)
+
+If the consumer's `package.json` defines an `artifactory-version` script, versioning and publishing run as separate steps:
+
+1. `artifactory-version` receives `release_version` (when set) and `--force-publish`.
+2. `artifactory-publish` receives `--registry` and `--force-publish`, without the version.
+
+With Lerna, define the scripts so publishing skips versions already in the registry. A rerun after a partial publish failure then only publishes the missing versions instead of failing with `403 Forbidden`:
+
+```json
+{
+  "scripts": {
+    "artifactory-version": "lerna version --yes",
+    "artifactory-publish": "lerna publish from-package --yes"
+  }
+}
+```
+
+`lerna publish from-package` ignores `--force-publish`. Without `artifactory-version`, the workflow keeps the single-step behavior: `artifactory-publish` receives the version, `--registry`, and `--force-publish`.
+After split versioning, the workflow requires all `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, and `lerna.json` files outside `node_modules` to match committed files, and verifies that the commit is reachable from a branch or tag on `origin`. Uncommitted, untracked, or ignored files prevent checkpointing and publishing. Versioning scripts must therefore commit and push their changes; options such as `lerna version --no-git-tag-version` are not supported for split publishing. The same checks apply to recovery refs and to versioning that fails after creating a commit.
+
+The workflow records the verified commit in the job summary, the `versioned_commit` output, and a run-scoped artifact **before building or publishing**. Both the initial attempt and retries build from the versioned manifests. A retry restores this exact commit, skips versioning, and publishes only missing package versions. It does not use a newer branch tip or apply `release_version` again.
+
+When multiple jobs or matrix entries call this workflow with the same `release` value in one run, pass a distinct `checkpoint_id` for each invocation. Use ASCII letters, digits, hyphens, and underscores, and keep the ID unchanged across reruns. The default preserves the existing checkpoint name for a single caller per registry.
+
+For a new recovery run, set `versioned_ref` to the original versioned commit SHA or release tag. This also skips versioning and checks out that ref before installing and building. Recovery requires split scripts, with `artifactory-publish` publishing existing package versions (for example, `lerna publish from-package`). Keep the same `release` value to target the original registry.
+
+A retry without a checkpoint (for example, the previous attempt failed before versioning) versions normally. If the checkpoint is missing even though versioning pushed its commit or tag (for example, the artifact expired), start a new run with `versioned_ref` instead of retrying. Legacy single-step publishing retains its existing retry behavior.
+
+Without a recovery ref, release jobs on a branch use its latest tip. Live dev publishes (`release: false`, `dry_run: false`) also refresh to the branch tip before installing dependencies when the triggering revision defines `artifactory-version`. This picks up version commits pushed by earlier queued jobs. Legacy dev publishing, dev dry runs, and non-branch runs keep the default checkout behavior.
 
 ### Jobs
 
@@ -130,6 +163,8 @@ Builds and publishes NPM packages to Artifactory. Supports both dev and release 
 |------------------|---------|----------|--------------------------------|------------------------------------------------------------------------------------------|
 | `container_image` | string  | No       | `vars.PDIA_AC_CONTAINER_IMAGE` | Docker image override                                                                    |
 | `release_version` | string  | No       | `""`                           | Version to set for the NPM modules; if empty, uses the version defined in `package.json` |
+| `versioned_ref`   | string  | No       | `""`                           | Original versioned commit or tag to recover; skips versioning and overrides checkout |
+| `checkpoint_id`   | string  | No       | `publish-npm-modules`          | Stable checkpoint identifier; use a distinct value per caller job and matrix entry targeting the same registry |
 | `dry_run`         | boolean | No       | `true`                         | Skip the actual `npm publish` step                                                       |
 | `release`         | boolean | No       | `false`                        | Publish to release registry (`pntprv-npm-release`) instead of dev (`pntprv-npm-dev`)    |
 
@@ -167,6 +202,34 @@ jobs:
     secrets: inherit
     with:
       release_version: "10.2.0.0"
+      release: true
+      dry_run: false
+```
+
+**Matrix publish with a separate checkpoint for each entry:**
+
+```yaml
+jobs:
+  publish:
+    strategy:
+      matrix:
+        channel: [alpha, beta]
+    uses: pentaho/actions-common/.github/workflows/publish-npm.yml@stable
+    secrets: inherit
+    with:
+      checkpoint_id: publish-${{ matrix.channel }}
+      dry_run: false
+```
+
+**Recover a partially published release in a new run:**
+
+```yaml
+jobs:
+  publish:
+    uses: pentaho/actions-common/.github/workflows/publish-npm.yml@stable
+    secrets: inherit
+    with:
+      versioned_ref: "v10.2.0"
       release: true
       dry_run: false
 ```

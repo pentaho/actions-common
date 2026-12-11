@@ -25,6 +25,7 @@ on:
       - '.github/workflows/pdi-plugin-compatibility-test.yml'
       - '.github/workflows/pr-npm.yml'
       - '.github/workflows/pr.yml'
+      - '.github/workflows/publish-npm.yml'
 
       - '.github/workflows/script-tests.yml'
 
@@ -75,5 +76,5 @@ jobs:
       - name: Run tests
         shell: bash
         run: |
-          node --test .github/scripts/tests/test-plugin-workflows.cjs .github/scripts/tests/test-scanner-actions.cjs .github/scripts/tests/test-failure-analysis.cjs
+          node --test .github/scripts/tests/test-plugin-workflows.cjs .github/scripts/tests/test-scanner-actions.cjs .github/scripts/tests/test-failure-analysis.cjs .github/scripts/tests/test-publish-npm.cjs
           npm test --prefix .github/scripts/tests
