@@ -38,6 +38,9 @@ env:
 jobs:
   publish-npm-modules:
     runs-on: [ k8s ]
+    concurrency:
+      group: publish-npm-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
     container:
       image: ${{ inputs.container_image || vars.PDIA_AC_CONTAINER_IMAGE }}
       credentials:
@@ -47,6 +50,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
+          # A preceding release job can update the branch after the workflow starts.
+          ref: ${{ inputs.release && github.ref_type == 'branch' && github.ref || '' }}
           fetch-depth: 0
           fetch-tags: true
           token: ${{ secrets.HV_ACTIONS_GIT_TOKEN }}
@@ -74,12 +79,38 @@ jobs:
       - name: Build
         run: npm run --if-present build
 
+      - name: Detect publish mode
+        id: publish-mode
+        shell: bash
+        run: |
+          if node -e "process.exit(require('./package.json').scripts?.['artifactory-version'] ? 0 : 1)"; then
+            echo "split=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "split=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Versioning runs separately so artifactory-publish can skip versions already in the registry.
+      - name: Version packages
+        if: ${{ !inputs.dry_run && steps.publish-mode.outputs.split == 'true' }}
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          args=()
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            args+=("$RELEASE_VERSION")
+          fi
+          npm run artifactory-version -- "${args[@]}" --force-publish
+
       - name: Publish to registry
         if: ${{ !inputs.dry_run }}
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          SPLIT_PUBLISH: ${{ steps.publish-mode.outputs.split }}
         run: |
-          if [[ -n "${{ inputs.release_version }}" ]]; then
-            npm run --if-present artifactory-publish -- "${{ inputs.release_version }}" --registry https:${{ env.PUBLISH_REGISTRY }}
-          else
-            npm run --if-present artifactory-publish -- --registry https:${{ env.PUBLISH_REGISTRY }}
+          args=()
+          if [[ "$SPLIT_PUBLISH" != "true" && -n "$RELEASE_VERSION" ]]; then
+            args+=("$RELEASE_VERSION")
           fi
+          npm run --if-present artifactory-publish -- "${args[@]}" --registry "https:${PUBLISH_REGISTRY}" --force-publish

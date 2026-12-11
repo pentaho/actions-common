@@ -117,6 +117,29 @@ jobs:
 > **⚠️ Legacy workflow, kept for backward compatibility only.** New and existing NPM projects should migrate to [`pr-npm.yml`](#4-pr-npmyml--npm-pull-request-workflow), [`merge-npm.yml`](#5-merge-npmyml--npm-merge-workflow), and [`release-npm.yml`](#6-release-npmyml--npm-release-workflow) instead. `publish-npm.yml` is not actively developed further and may be removed in a future major version.
 
 Builds and publishes NPM packages to Artifactory. Supports both dev and release registries, and can be run as a dry-run to validate without publishing.
+The publish step always passes `--force-publish` to `artifactory-publish`, for both registries and with or without an explicit version.
+Concurrent runs for the same repository and ref are queued, not run in parallel.
+
+#### Idempotent publishing (optional)
+
+If the consumer's `package.json` defines an `artifactory-version` script, versioning and publishing run as separate steps:
+
+1. `artifactory-version` receives `release_version` (when set) and `--force-publish`.
+2. `artifactory-publish` receives `--registry` and `--force-publish`, without the version.
+
+With Lerna, define the scripts so publishing skips versions already in the registry. A rerun after a partial publish failure then only publishes the missing versions instead of failing with `403 Forbidden`:
+
+```json
+{
+  "scripts": {
+    "artifactory-version": "lerna version",
+    "artifactory-publish": "lerna publish from-package"
+  }
+}
+```
+
+`lerna publish from-package` ignores `--force-publish`. Without `artifactory-version`, the workflow keeps the single-step behavior: `artifactory-publish` receives the version, `--registry`, and `--force-publish`.
+When `release: true` and the caller runs from a branch, checkout uses the branch tip so it includes version updates pushed by earlier release jobs. Other runs keep the default checkout behavior.
 
 ### Jobs
 
