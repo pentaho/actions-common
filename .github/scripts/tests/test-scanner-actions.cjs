@@ -291,7 +291,7 @@ test("scanner actions prepare and forward scan configuration", () => {
   }
 });
 
-test("all affected workflows call scanner actions with original conditions and options", () => {
+test("all affected workflows call scanner actions with expected conditions and options", () => {
   const cases = [
     { file: "pr.yml", ref: "stable", sonarCount: 1, pullRequest: true, frog: true },
     { file: "pr-npm.yml", ref: "stable", sonarCount: 1, pullRequest: true, frog: true, npm: true },
@@ -322,7 +322,9 @@ test("all affected workflows call scanner actions with original conditions and o
       }
     }
     if (item.file === "merge.yml") {
-      assert.ok(sonar[1].includes("if: ${{ inputs.run_snapshot == false }}"));
+      assert.doesNotMatch(sonar[0], /^        if:/m, "Snapshot scan has no dry-run gate");
+      assert.match(sonar[1], /^        if: \$\{\{ inputs\.run_snapshot == false \}\}$/m,
+        "RC scan runs only when the snapshot job is disabled");
     }
 
     const frog = steps(workflow, "FrogBot scan");

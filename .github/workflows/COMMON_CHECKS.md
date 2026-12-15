@@ -96,6 +96,12 @@ Runs after a PR is merged. Has two independent jobs: a **Snapshot** build (deplo
 | `snapshot`          | `run_snapshot == true` (default)   | Build & deploy SNAPSHOT artifacts, Sonar scan                        |
 | `release-candidate` | `run_release_candidate == true`    | Version bump, build, deploy RC artifacts, tag Git release            |
 
+### Dry Runs
+
+Set `dry_run: true` to run `mvn clean verify` in either job instead of `deploy`. Both jobs disable `cicd-release` and set `maven.deploy.skip=true`. The RC job still computes the version and, when `run_versioning: true`, applies it in the runner workspace. Dry runs skip Git tagging, artifact download links, and Slack/Teams notifications. They do not create an Artifactory build to promote.
+
+SonarQube still runs after a successful snapshot build, or after a successful RC build if `run_snapshot: false`. If `add_npm_buildinfo: true`, the RC job passes dry-run mode to the [npm build-info action](../scripts/python/npm_buildinfo/README.md#github-action). The preview needs an existing published build with the same name and number; it does not update Artifactory or trigger Xray reindexing.
+
 ### Required Project Files
 
 #### `sonar-project.properties` (root of the repository)
@@ -135,8 +141,9 @@ At runtime, `BASE_VERSION` is replaced with the effective base dependency versio
 | `base_build_name`                      | string  | No       | `pdia-master`                  | Passed to the **Get latest base version** action when `base_version` is empty, to look up the most recent version of the baseline build in Artifactory.                                                |
 | `slack_channels`                       | string  | No       | —                              | Passed as `Slack_Channel` to the **Report notifications** step in both jobs.                                                                                                                           |
 | `sonar_project_key`                    | string  | No       | repo name                      | Used as `-Dsonar.projectKey` in the **SonarQube scan** steps of both jobs. Defaults to the repository name.                                                                                            |
-| `additional_snapshot_mvn_directives`   | string  | No       | `""`                           | Appended to the `mvn clean deploy` command in the **snapshot** job. Also checked for `-DrunITs` to include integration test reporting.                                                                 |
-| `additional_mvn_directives`            | string  | No       | `""`                           | Appended to the `mvn clean deploy` command in the **release-candidate** job. Also checked for `-DrunITs` to enable integration test reporting.                                                         |
+| `additional_snapshot_mvn_directives`   | string  | No       | `""`                           | Appended to the Maven command in the **snapshot** job. Also checked for `-DrunITs` to include integration test reporting. |
+| `additional_mvn_directives`            | string  | No       | `""`                           | Appended to the Maven command in the **release-candidate** job. Also checked for `-DrunITs` to enable integration test reporting. |
+| `dry_run`                              | boolean | No       | `false`                        | Run a [dry run](#dry-runs) instead of deploying.|
 | `run_snapshot`                         | boolean | No       | `true`                         | Controls whether the `snapshot` job runs at all via its `if:` condition. Also gates the SonarQube scan in the RC job (runs only when snapshot is skipped).                                             |
 | `run_release_candidate`                | boolean | No       | `false`                        | Controls whether the `release-candidate` job runs at all via its `if:` condition.                                                                                                                      |
 | `run_versioning`                       | boolean | No       | `true`                         | Gates the **Version set** step. When `true`, runs `version-merger.jar` to update all version properties and POM files before the build.                                                                |
@@ -146,6 +153,7 @@ At runtime, `BASE_VERSION` is replaced with the effective base dependency versio
 | `resolve_repo`                         | string  | No       | `pnt-mvn`                      | Interpolated into `RESOLVE_REPO_MIRROR` env var, which Maven uses as its dependency resolution mirror via `settings.xml`.                                                                              |
 | `ms_teams_webhook_secret_name`         | string  | No       | `""`                           | Resolved dynamically as `secrets[inputs.ms_teams_webhook_secret_name]` in the **Report notifications** step of both jobs.                                                                              |
 | `replacements`                         | string  | No       | `""`                           | Newline-separated `KEY=VALUE` pairs parsed in **Version set** (blank/comment lines ignored; keys/values trimmed) and merged with enforced `BASE_VERSION`/`BUILD_NBR`, then applied as safe `sed` substitutions before `version-merger.jar`. |
+| `add_npm_buildinfo`                    | boolean | No       | `false`                        | Add npm modules from embedded SBOMs to RC build-info and request an Xray reindex. In a dry run, preview the merge without publishing or reindexing. |
 | `blackduck_project_key`                | string  | No       | `Pentaho`                      | Reserved for BlackDuck scan integration (declared but not yet wired into a step in the current workflow version).                                                                                       |
 | `blackduck_server_url`                 | string  | No       | Orion URL                      | Reserved for BlackDuck scan integration (declared but not yet wired into a step in the current workflow version).                                                                                       |
 | `blackduck_additional_args`            | string  | No       | `""`                           | Reserved for BlackDuck scan integration (declared but not yet wired into a step in the current workflow version).                                                                                       |
@@ -192,6 +200,20 @@ jobs:
       replacements: |
         PLATFORM_VERSION=10.2.0.0
         HADOOP_VERSION=3.3.1
+```
+
+**Release Candidate dry run (no snapshot job):**
+
+```yaml
+jobs:
+  merge:
+    uses: pentaho/actions-common/.github/workflows/merge.yml@stable
+    secrets: inherit
+    with:
+      base_version: "10.2.0.0"
+      run_snapshot: false
+      run_release_candidate: true
+      dry_run: true
 ```
 
 **Consuming the output version:**
@@ -271,4 +293,3 @@ jobs:
       dry_run: false
       update_version: true
 ```
-
