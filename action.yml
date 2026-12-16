@@ -33,6 +33,10 @@ runs:
       run: |
         file_path="$GITHUB_ACTION_PATH/settings.xml"
         echo "path=${file_path}" >> $GITHUB_OUTPUT
+        # settings.xml reads pentaho.docker.pull.host from DOCKER_PULL_HOST which not every caller sets due to a previous default value that was added on revision 0761fe7ce9ebdf2b6733e71eb2777e67f69bd744
+        if [ -z "${DOCKER_PULL_HOST}" ]; then
+          echo "DOCKER_PULL_HOST=repo.pentaho.com/docker/" >> $GITHUB_ENV
+        fi
 
     - name: 'release-versions.properties'
       id: release-versions-file
