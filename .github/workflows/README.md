@@ -40,6 +40,7 @@ Documents the **auxiliary and supporting workflows** that are either called inte
 | [`integration-tests-npm.yml`](integration-tests-npm.yml) | npm Playwright tests with server-image SQL, optional PR plugins (`use_pr_build`), directory-enabled Practitest, Slack, automatic cleanup and default-off verbose diagnostics. |
 | [`build-plugins.yml`](build-plugins.yml) | Maven build with `-DbiserverHome`, optional unit tests, SonarQube and FrogBot scans, and verbose diagnostics; uploads installed plugins as `pentaho-plugins`. |
 | [`notify-pull-request.yml`](notify-pull-request.yml) | Slack notification summarizing a pull request workflow through shared `notify-slack` action. |
+| [`notify-failsafe-tests.yml`](notify-failsafe-tests.yml) | Slack notification of a Maven Failsafe test matrix, one line per matrix cell, through the shared `failsafe-test-summary` and `notify-slack` actions. |
 
 See [plugin workflow usage](AUXILIAR.md#plugin-workflow-usage-examples) for a project caller that chains both reusable workflows on pull requests and manual dispatch, plus the shared script-backed actions.
 

@@ -10,6 +10,7 @@ on:
       - '.github/workflows/integration-tests-npm.yml'
       - '.github/workflows/merge-npm.yml'
       - '.github/workflows/merge.yml'
+      - '.github/workflows/notify-failsafe-tests.yml'
       - '.github/workflows/notify-pull-request.yml'
       - '.github/workflows/pdi-plugin-compatibility-test.yml'
       - '.github/workflows/pr-npm.yml'

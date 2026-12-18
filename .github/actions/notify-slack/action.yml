@@ -4,13 +4,16 @@ description: >
   success, red on failure, yellow when cancelled or skipped.
 inputs:
   format:
-    description: Notification format: pull_request, integration_tests, or release
+    description: >
+      Notification format: pull_request, integration_tests, matrix_integration_tests, or release.
+      matrix_integration_tests is integration_tests without the Version and Server/Project fields, for test matrices
+      whose summary has one line per matrix cell (see failsafe-test-summary)
     default: pull_request
   title:
-    description: Optional title for integration_tests format
+    description: Optional title for integration_tests and matrix_integration_tests formats (default Integration Tests)
     default: ""
   status_icons:
-    description: Include status icons in integration_tests format
+    description: Include status icons in integration_tests and matrix_integration_tests formats
     default: "false"
   results:
     description: Space separated job results for pull_request format

@@ -638,13 +638,15 @@ The existing optional MS Teams notification still uses `gh-composite-actions` wi
 | [`install-playwright`](../actions/install-playwright/action.yml) | `install.sh` installs dependencies/browsers in a separately time-limited workflow step |
 | [`apply-custom-locales`](../actions/apply-custom-locales/action.yml) | Runs the `copy-custom-locales` bin of `@pentaho/common-automation-resources` (resolved from `working_directory`) against the `pba` service, or any named container, via `docker exec` |
 | [`download-plugin-artifacts`](../actions/download-plugin-artifacts/action.yml) | Resolves the latest build version with `get-latest-version` when none is given; `download.sh` downloads and unzips the plugin assembly zips |
+| [`get-image-tags`](../actions/get-image-tags/action.yml) | `resolve.sh` expands version streams (`11.1`) into the Docker image tags (`11.1.0.2`) of `image` from the Artifactory Docker API, e.g. for integration-test matrices. A stream's tags start with `<stream>.` and match `tag_pattern` (default `^[0-9]+(\.[0-9]+)+$`). Scope `newest` keeps the latest tag of the newest stream, `latest` the latest tag of each stream, `all` every tag. When `companion_image` is set, a tag must also exist there (plus `companion_tag_suffix`). Exact tags pass through; duplicates are dropped. An unreadable registry or a stream with no tag falls back to the stream tag with a warning, or fails when `strict` is `true`. Output `tags` is a compact JSON array |
 | [`stage-playwright-sources`](../actions/stage-playwright-sources/action.yml) | Lists source files referenced by expected failures lacking issue annotations. Only regular JavaScript/TypeScript files inside the working directory are included; hidden paths, `node_modules` and symlinks are excluded. Limits are 2 MiB per file, 20 MiB total and 1,000 files. |
 | [`analyze-playwright-failures`](../actions/analyze-playwright-failures/action.yml) | `playwright-outcomes.cjs` classifies tests from Playwright JSON reporter files under `playwright-report` folders: expected (`expectedStatus` `failed`, final status `expected`), flaky (final status `flaky`) and unexpected (final status `unexpected`). Repeated executions retain separate outcomes; artifact layout (retry folders, `trace.zip`) is never used. Without a JSON report a warning is printed and nothing is classified. Each test is mapped to folders of relevant attempts, including unexpected passes, through attachment paths. `generate-*.cjs` build expected-failure Markdown (issue from the test's `issue` annotation, else its declaration at the reported source location) and flaky/unexpected CSV lists from folders matching `report_output_path` (with or without `./`). Source fallback reads only bounded regular files whose real paths stay inside the analysis or configured workspace root; embedded source snippets are ignored because they may include neighboring tests, and ambiguous source syntax or annotation objects fail closed. Flaky and unexpected tests always get JSON-derived fallback contexts alongside their artifact folders, so assertion errors and status details remain available even when artifacts only contain page snapshots. Summary composition also runs after a failed analysis step; `run-failure-analysis.sh` copies each CSV and listed artifacts (regular files up to 2 MiB, no symbolic links) into a temporary sandbox with `stage-analysis-input.cjs`, then runs Copilot CLI under `env -i` with only `PATH`, throwaway `HOME`, proxy settings and `COPILOT_GITHUB_TOKEN`. CLI gets read-only `view`, `glob` and `grep`; shell, write, URL, memory, built-in MCP servers and custom instructions are disabled. Result is appended to job summary |
 | [`run-playwright`](../actions/run-playwright/action.yml) | `run.sh` invokes the test script; direct callers still install dependencies by default |
+| [`failsafe-test-summary`](../actions/failsafe-test-summary/action.yml) | `summarize.cjs` sums Maven Failsafe `failsafe-summary.xml` reports per matrix cell, one line per cell in the `playwright-test-summary` format (`linux-21: 12 total, ✅ 11 passed, ❌ 1 failed, ⏭️ 0 skipped`). With `matrix` (`{include:[...]}` or array), `directory_template` (required) names each cell's report directory below `search_directory` and `label_template` its label, both with `{key}` placeholders; without `label_template` the label is the directory name minus `directory_prefix`. A cell without report reads `no results found`. Without a matrix every directory holding a report is a cell. Outputs `summary`, `total`, `passed`, `failed` (failures + errors), `skipped`, `found`; writes a step-summary table |
 | [`playwright-test-summary`](../actions/playwright-test-summary/action.yml) | `summarize.cjs` aggregates counts/version, `check-reports.cjs` resolves report/template paths, and the reporter fetches history, renders the bundled or caller template and uploads processed CTRF |
 | [`practitest-publish`](../actions/practitest-publish/action.yml) | `publish.sh` runs the caller's uploader; `link.cjs` reads `PT_ENV_FILE` (default `.env`) and builds result links |
 | [`collect-service-logs`](../actions/collect-service-logs/action.yml) | `collect.sh` saves service logs and optionally prints them |
-| [`notify-slack`](../actions/notify-slack/action.yml) | Shared Slack payload builder for pull request, integration-test, and release messages. Every message is an attachment with a colour bar: `good` on success, `danger` on failure, `warning` when cancelled or skipped |
+| [`notify-slack`](../actions/notify-slack/action.yml) | Shared Slack payload builder for pull request, integration-test, and release messages. Format `matrix_integration_tests` is `integration_tests` without the Version and Server/Project fields (default title `Integration Tests`), for test matrices whose summary has one line per matrix cell. Every message is an attachment with a colour bar: `good` on success, `danger` on failure, `warning` when cancelled or skipped |
 | [`notify-integration-tests`](../actions/notify-integration-tests/action.yml) | Legacy standalone action; kept for existing callers |
 
 Nontrivial shell is in `.sh` files; JSON/report processing remains in external `.cjs` files. Actions call them through `"$GITHUB_ACTION_PATH/<script>"`, never `${{ github.action_path }}`: the expression yields the runner host path (`/runner/_work/_actions/...`), which does not exist inside job containers (`/__w/_actions/...`).
@@ -933,3 +935,69 @@ Omit `slack_channels` on `integration-tests-npm.yml` in that caller to avoid a s
 The reusable workflow and `integration-tests-npm.yml` both use the [`notify-slack` action](../actions/notify-slack/action.yml). Its `pull_request` format keeps this caller's PR fields and overall-job status. Its `integration_tests` format keeps the existing integration-test message, including server/project, optional PractiTest link, and `skipped` status.
 
 [`release.yml`](release.yml) sends the `format: release` message from its final `notify` job when `slack_channels` is set and `dry_run` is false. The result is `failure` or `cancelled` if any release job ended that way, otherwise the `pentaho-release` result. `release_name` defaults to the repository name. The message has the released version, result, and a link to the workflow run.
+
+## 12. `notify-failsafe-tests.yml` — Failsafe Test Matrix Slack Notification
+
+Posts the Maven Failsafe results of a test matrix to Slack, one summary line per matrix cell. Call it from the workflow that runs the matrix, after the test job, so it can download that run's report artifacts.
+
+### Jobs
+
+| Job      | Condition | Purpose |
+|----------|-----------|---------|
+| `notify` | always    | Downloads the `artifact_pattern` artifacts, summarizes them with [`failsafe-test-summary`](../actions/failsafe-test-summary/action.yml) and posts a `matrix_integration_tests` message with [`notify-slack`](../actions/notify-slack/action.yml) |
+
+### Message
+
+- Title: `<title> | [<kind>] <detail>`. Kind is `PR` (pull request events; detail is the pull request title), `Merge` (push), `Manual` (workflow_dispatch) or `Scheduled` (any other event); detail is `description`, or `run` when empty.
+- Status: `failure` when either result failed, else `cancelled`, else `skipped` when either was skipped, else `success`, with an icon when `status_icons` is true. Colour bar per status.
+- Fields: run link with the event name, status, branch, one line per matrix cell (or `Tests: no results found`) and the setup/test job results; footer with the actor.
+
+### Inputs
+
+| Input                | Type    | Required | Default               | Description |
+|----------------------|---------|----------|-----------------------|-------------|
+| `slack_channels`     | string  | Yes      |                       | Slack channel(s) |
+| `setup_result`       | string  | Yes      |                       | Result of the job that prepares the tests |
+| `tests_result`       | string  | Yes      |                       | Result of the matrix test job |
+| `matrix`             | string  | No       | `""`                  | Test job matrix (JSON); empty labels every report found |
+| `artifact_pattern`   | string  | No       | `failsafe-reports-*`  | Glob of the report artifacts |
+| `directory_template` | string  | No       | `""`                  | Artifact name of a cell with `{key}` placeholders; required with `matrix` |
+| `label_template`     | string  | No       | `""`                  | Label of a cell with `{key}` placeholders; empty uses the artifact name without `directory_prefix` |
+| `directory_prefix`   | string  | No       | `failsafe-reports-`   | Prefix removed from artifact names used as labels |
+| `title`              | string  | No       | `Integration Tests`   | Title before the run kind |
+| `description`        | string  | No       | `""`                  | Detail of non pull request runs |
+| `status_icons`       | boolean | No       | `true`                | Status icon in the Status field |
+| `runs_on`            | string  | No       | `ubuntu-latest`       | Runner label; the runner needs `node` and `jq` |
+| `verbose`            | boolean | No       | `false`               | Print parsed reports and the resolved status |
+
+Requires `secrets.SLACK_TOKEN` (`secrets: inherit`).
+
+### Usage Example
+
+```yaml
+jobs:
+  tests:
+    strategy:
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    steps:
+      # ...
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: failsafe-reports-${{ matrix.os }}-${{ matrix.java }}
+          path: target/failsafe-reports
+
+  notify:
+    needs: [setup, tests]
+    if: ${{ always() && needs.setup.result != 'skipped' }}
+    uses: pentaho/actions-common/.github/workflows/notify-failsafe-tests.yml@stable
+    secrets: inherit
+    with:
+      slack_channels: my-plugin-build
+      setup_result: ${{ needs.setup.result }}
+      tests_result: ${{ needs.tests.result }}
+      matrix: ${{ needs.setup.outputs.matrix }}
+      directory_template: "failsafe-reports-{os}-{java}"
+      label_template: "{os} java {java}"
+      title: "MY PLUGIN INTEGRATION TESTS"
+```
