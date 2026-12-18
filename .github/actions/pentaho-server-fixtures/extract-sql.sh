@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# ******************************************************************************
-#
-# Pentaho
-#
-# Copyright (C) 2026 by Pentaho Canada Inc. : http://www.pentaho.com
-#
-# Use of this software is governed by the Business Source License included
-# in the LICENSE.TXT file.
-#
-# Change Date: 2030-06-15
-# ******************************************************************************
 #
 # Copies the Pentaho repository PostgreSQL scripts shipped in the Pentaho Server image,
 # so the database always matches the server version under test.
