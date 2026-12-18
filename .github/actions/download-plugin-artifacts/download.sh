@@ -21,9 +21,16 @@ if (( ${#paths[@]} == 0 )); then
   exit 1
 fi
 
+UNZIP="${UNZIP:-true}"
+if [[ "$UNZIP" != true && "$UNZIP" != false ]]; then
+  echo "::error::unzip must be true or false, got '$UNZIP'"
+  exit 1
+fi
+
 mkdir -p "$ARTIFACT_DIR"
 zip="$(mktemp)"
 trap 'rm -f "$zip"' EXIT
+files=()
 echo "Downloading ${#paths[@]} artifact(s) version $VERSION from $REPOSITORY"
 
 for path in "${paths[@]}"; do
@@ -32,12 +39,34 @@ for path in "${paths[@]}"; do
   artifact_id="${path##*/}"
   url="${ARTIFACTORY_URL%/}/$REPOSITORY/$path/$VERSION/$artifact_id-$VERSION.zip"
   echo "Downloading $artifact_id"
-  curl -LgfsS -H "Authorization: Bearer $ACCESS_TOKEN" -o "$zip" "$url"
-  unzip -qo "$zip" -d "$ARTIFACT_DIR"
+  if [[ "$UNZIP" == true ]]; then
+    target="$zip"
+  else
+    target="$ARTIFACT_DIR/$artifact_id-$VERSION.zip"
+    files+=("$target")
+  fi
+  if ! curl -LgfsS -H "Authorization: Bearer $ACCESS_TOKEN" -o "$target" "$url"; then
+    echo "::error::Could not download $url. Check that version $VERSION of $artifact_id exists in $REPOSITORY."
+    exit 1
+  fi
+  if [[ "$UNZIP" == true ]]; then
+    unzip -qo "$zip" -d "$ARTIFACT_DIR"
+  fi
 done
 
 if [[ "${VERBOSE:-false}" == true ]]; then
-  find "$ARTIFACT_DIR" -mindepth 1 -maxdepth 1 -type d -print | sort
+  if [[ "$UNZIP" == true ]]; then
+    find "$ARTIFACT_DIR" -mindepth 1 -maxdepth 1 -type d -print | sort
+  else
+    printf '%s\n' "${files[@]}"
+  fi
 fi
 
 echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+if [[ "$UNZIP" == false ]]; then
+  {
+    echo "files<<EOF"
+    printf '%s\n' "${files[@]}"
+    echo "EOF"
+  } >> "$GITHUB_OUTPUT"
+fi

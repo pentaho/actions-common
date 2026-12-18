@@ -923,6 +923,34 @@ describe("WorkflowScripts", () => {
     assert.deepEqual(w.outputs(), { version: "12.0.1" });
   });
 
+  test("test_plugin_download_keeps_zips_when_unzip_is_false", () => {
+    const folder = path.join(w.base, "plugins folder");
+    const text = w.downloadPlugins({ VERSION: "12.0.1", UNZIP: "false", VERBOSE: "true" });
+    const zips = ["plugin-one", "plugin-two"].map(artifact => path.join(folder, `${artifact}-12.0.1.zip`));
+    assert.equal(w.commands("unzip").length, 0);
+    assert.deepEqual(w.commands("curl").map(call => call.args[4]), zips);
+    for (const [index, zip] of zips.entries()) {
+      assert.equal(fs.readFileSync(zip, "utf8"), w.commands("curl")[index].args.at(-1));
+      assert.ok(text.includes(zip));
+    }
+    assert.deepEqual(w.outputs(), { version: "12.0.1", files: zips.join("\n") });
+    const action = fs.readFileSync(path.join(ACTIONS, "download-plugin-artifacts/action.yml"), "utf8");
+    assert.match(action, /UNZIP: \$\{\{ inputs\.unzip \}\}/);
+    assert.match(action, /value: \$\{\{ steps\.download\.outputs\.files \}\}/);
+  });
+
+  test("test_plugin_download_rejects_invalid_unzip_value", () => {
+    assert.match(w.downloadPlugins({ success: false, UNZIP: "yes" }), /unzip must be true or false, got 'yes'/);
+    assert.ok(!fs.existsSync(w.log));
+    assert.ok(!fs.existsSync(w.output));
+  });
+
+  test("test_plugin_download_failure_names_url_and_repository", () => {
+    const text = w.downloadPlugins({ success: false, FAIL_COMMAND: "curl -LgfsS", UNZIP: "false" });
+    assert.match(text, /::error::Could not download https:\/\/registry\.example\/artifactory\/pntprv-maven-dev\/com\/pentaho\/plugin-one\/11\.0\.0\.4\.338\/plugin-one-11\.0\.0\.4\.338\.zip\. Check that version 11\.0\.0\.4\.338 of plugin-one exists in pntprv-maven-dev\./);
+    assert.ok(!fs.existsSync(w.output));
+  });
+
   test("test_plugin_download_uses_resolved_latest_version", () => {
     fs.writeFileSync(path.join(w.bin, "jq"), STUB, { mode: 0o755 });
     const inputs = {
