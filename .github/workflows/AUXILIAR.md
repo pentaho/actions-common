@@ -644,7 +644,7 @@ The existing optional MS Teams notification still uses `gh-composite-actions` wi
 | [`playwright-test-summary`](../actions/playwright-test-summary/action.yml) | `summarize.cjs` aggregates counts/version, `check-reports.cjs` resolves report/template paths, and the reporter fetches history, renders the bundled or caller template and uploads processed CTRF |
 | [`practitest-publish`](../actions/practitest-publish/action.yml) | `publish.sh` runs the caller's uploader; `link.cjs` reads `PT_ENV_FILE` (default `.env`) and builds result links |
 | [`collect-service-logs`](../actions/collect-service-logs/action.yml) | `collect.sh` saves service logs and optionally prints them |
-| [`notify-slack`](../actions/notify-slack/action.yml) | One payload builder supports both pull request and integration-test Slack messages; used by `integration-tests-npm.yml` and section 11 |
+| [`notify-slack`](../actions/notify-slack/action.yml) | Shared Slack payload builder for pull request, integration-test, and release messages. Every message is an attachment with a colour bar: `good` on success, `danger` on failure, `warning` when cancelled or skipped |
 | [`notify-integration-tests`](../actions/notify-integration-tests/action.yml) | Legacy standalone action; kept for existing callers |
 
 Nontrivial shell is in `.sh` files; JSON/report processing remains in external `.cjs` files. Actions call them through `"$GITHUB_ACTION_PATH/<script>"`, never `${{ github.action_path }}`: the expression yields the runner host path (`/runner/_work/_actions/...`), which does not exist inside job containers (`/__w/_actions/...`).
@@ -931,3 +931,5 @@ jobs:
 Omit `slack_channels` on `integration-tests-npm.yml` in that caller to avoid a second message.
 
 The reusable workflow and `integration-tests-npm.yml` both use the [`notify-slack` action](../actions/notify-slack/action.yml). Its `pull_request` format keeps this caller's PR fields and overall-job status. Its `integration_tests` format keeps the existing integration-test message, including server/project, optional PractiTest link, and `skipped` status.
+
+[`release.yml`](release.yml) sends the `format: release` message from its final `notify` job when `slack_channels` is set and `dry_run` is false. The result is `failure` or `cancelled` if any release job ended that way, otherwise the `pentaho-release` result. `release_name` defaults to the repository name. The message has the released version, result, and a link to the workflow run.

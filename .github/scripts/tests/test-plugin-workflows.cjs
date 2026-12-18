@@ -1591,6 +1591,34 @@ describe("WorkflowScripts", () => {
     assert.equal(second.status, "success");
   });
 
+  test("test_release_notification_keeps_compact_message_and_run_link", () => {
+    for (const [result, name, version, message, color] of [
+      ["success", "PDI Observability EE", "1.0.0", ":white_check_mark: PDI Observability EE 1.0.0 release: *success*", "good"],
+      ["failure", "PDI & <Tools>", "1.0.0", ":x: PDI &amp; &lt;Tools&gt; 1.0.0 release: *failure*", "danger"],
+      ["skipped", "", "", ":x: repo release: *skipped*", "warning"],
+      ["cancelled", "", "", ":x: repo release: *cancelled*", "warning"],
+    ]) {
+      fs.rmSync(w.output, { force: true });
+      w.runScript("notify-slack/payload.sh", {
+        FORMAT: "release",
+        SLACK_CHANNEL: "ci",
+        RELEASE_RESULT: result,
+        RELEASE_NAME: name,
+        RELEASE_VERSION: version,
+        GITHUB_SERVER_URL: "https://github.com",
+        GITHUB_REPOSITORY: "owner/repo",
+        GITHUB_RUN_ID: "123",
+      });
+      const outputs = w.outputs();
+      assert.equal(outputs.title, `${name || "repo"} release`);
+      const text = `${message} - <https://github.com/owner/repo/actions/runs/123|run>`;
+      assert.deepEqual(JSON.parse(outputs.json), {
+        channel: "ci",
+        attachments: [{ fallback: text, text, mrkdwn_in: ["text"], color }],
+      });
+    }
+  });
+
   test("test_shared_notification_preserves_integration_test_message", () => {
     w.runScript("notify-slack/payload.sh", {
       FORMAT: "integration_tests",

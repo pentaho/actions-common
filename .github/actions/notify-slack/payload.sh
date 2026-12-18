@@ -86,11 +86,42 @@ case "$FORMAT" in
         }]
       }')"
     ;;
+  release)
+    case "${RELEASE_RESULT:-}" in
+      success) status=success; icon=":white_check_mark:" ;;
+      failure|cancelled|skipped) status="$RELEASE_RESULT"; icon=":x:" ;;
+      *)
+        echo "::error::release_result must be success, failure, cancelled, or skipped"
+        exit 1
+        ;;
+    esac
+    title="${RELEASE_NAME:-${GITHUB_REPOSITORY##*/}} release"
+    payload="$(jq -cn \
+      --arg channel "$SLACK_CHANNEL" \
+      --arg icon "$icon" \
+      --arg name "${RELEASE_NAME:-${GITHUB_REPOSITORY##*/}}" \
+      --arg version "${RELEASE_VERSION:-}" \
+      --arg status "$status" \
+      --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+      'def slack_escape: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+       ($icon + " " + ($name | slack_escape)
+         + (if $version == "" then "" else " " + ($version | slack_escape) end)
+         + " release: *" + $status + "* - <" + $run_url + "|run>") as $text
+       | {channel: $channel, attachments: [{fallback: $text, text: $text, mrkdwn_in: ["text"]}]}')"
+    ;;
   *)
     echo "::error::Unsupported notification format: $FORMAT"
     exit 1
     ;;
 esac
+
+# Colour bar of every format: green on success, red on failure, yellow otherwise (cancelled, skipped)
+case "$status" in
+  success) color=good ;;
+  failure) color=danger ;;
+  *) color=warning ;;
+esac
+payload="$(jq -c --arg color "$color" '.attachments |= map(. + {color: $color})' <<< "$payload")"
 
 {
   printf 'title=%s\n' "$title"

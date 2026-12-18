@@ -26,6 +26,16 @@ on:
         type: boolean
         default: false
         description: "should register the plugin version in RAM"
+      slack_channels:
+        type: string
+        required: false
+        default: ""
+        description: "Slack channel to notify with the release result. Empty skips the notification. Dry runs never notify."
+      release_name:
+        type: string
+        required: false
+        default: ""
+        description: "Product name shown in the Slack release message. Defaults to the repository name."
 
 env:
   ARTIFACTORY_HOST: https://${{ vars.ARTIFACTORY_HOST }}
@@ -112,3 +122,20 @@ jobs:
     with:
       dry_run: ${{ inputs.dry_run }}
     secrets: inherit
+
+  notify:
+    name: Notify release result
+    needs: [pentaho-release, register-ram-plugin-version, update-version]
+    if: ${{ always() && !inputs.dry_run && inputs.slack_channels != '' }}
+    runs-on: [k8s, orl-lab]
+    timeout-minutes: 5
+    steps:
+      - uses: pentaho/actions-common/.github/actions/notify-slack@stable
+        continue-on-error: true
+        with:
+          format: release
+          release_name: ${{ inputs.release_name }}
+          release_version: ${{ inputs.release_version }}
+          release_result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || needs.pentaho-release.result }}
+          channel: ${{ inputs.slack_channels }}
+          token: ${{ secrets.SLACK_TOKEN }}
