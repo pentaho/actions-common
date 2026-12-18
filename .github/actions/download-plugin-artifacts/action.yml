@@ -1,18 +1,8 @@
-# ******************************************************************************
-#
-# Pentaho
-#
-# Copyright (C) 2026 by Pentaho Canada Inc. : http://www.pentaho.com
-#
-# Use of this software is governed by the Business Source License included
-# in the LICENSE.TXT file.
-#
-# Change Date: 2030-06-15
-# ******************************************************************************
 name: Download plugin artifacts
 description: >
   Download plugin assembly zips of a given (or the latest) build from an Artifactory Maven
-  repository and unzip them into a plugins folder (e.g. pentaho-solutions/system).
+  repository and unzip them into a plugins folder (e.g. pentaho-solutions/system), or keep the zips
+  with unzip false.
 inputs:
   artifacts:
     description: >
@@ -32,7 +22,7 @@ inputs:
     required: false
     default: pntprv-maven-dev
   artifact_dir:
-    description: Folder the zips are unzipped into
+    description: Folder the zips are unzipped into (or saved to, with unzip false)
     required: true
   artifactory_url:
     description: Artifactory base URL (https://<host>/artifactory)
@@ -46,6 +36,9 @@ inputs:
   access_token:
     description: JFrog access token used to download the artifacts
     required: true
+  unzip:
+    description: Unzip the zips into artifact_dir; false keeps them as <artifactId>-<version>.zip (see the files output)
+    default: "true"
   verbose:
     description: List the unzipped plugin folders
     default: "false"
@@ -53,6 +46,9 @@ outputs:
   version:
     description: Downloaded version
     value: ${{ steps.download.outputs.version }}
+  files:
+    description: Newline-separated paths of the kept zips when unzip is false; empty otherwise
+    value: ${{ steps.download.outputs.files }}
 runs:
   using: composite
   steps:
@@ -76,5 +72,6 @@ runs:
         ARTIFACT_DIR: ${{ inputs.artifact_dir }}
         ARTIFACTORY_URL: ${{ inputs.artifactory_url }}
         ACCESS_TOKEN: ${{ inputs.access_token }}
+        UNZIP: ${{ inputs.unzip }}
         VERBOSE: ${{ inputs.verbose }}
       run: bash "$GITHUB_ACTION_PATH/download.sh"

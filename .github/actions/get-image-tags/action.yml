@@ -1,0 +1,75 @@
+name: Get Docker image tags
+description: >
+  Expand version streams (major.minor, e.g. 11.1) into the Docker image tags published in an Artifactory Docker
+  repository, e.g. for integration-test matrices. A stream expands to the tags of image that start with the stream,
+  match tag_pattern and, when companion_image is set, also exist on companion_image (with companion_tag_suffix).
+  Exact tags (e.g. 11.0.0.4) are kept as they are.
+inputs:
+  versions:
+    description: Comma-separated streams and/or exact image tags, e.g. "11.1,11.0" or "11.1,11.0.0.4"
+    required: true
+  image:
+    description: Image whose tags are listed, e.g. my-team/my-image
+    required: true
+  scope:
+    description: >
+      newest: the latest tag of the newest stream only; latest: the latest tag of every stream;
+      all: every tag of every stream
+    required: false
+    default: latest
+  tag_pattern:
+    description: Extended regular expression a listed tag must match to be part of a stream
+    required: false
+    default: '^[0-9]+(\.[0-9]+)+$'
+  companion_image:
+    description: Image that must also have the tag (plus companion_tag_suffix). Empty skips the check
+    required: false
+    default: ""
+  companion_tag_suffix:
+    description: Suffix of the companion image tags, e.g. -alpine when image:1.2.3 pairs with companion_image:1.2.3-alpine
+    required: false
+    default: ""
+  artifactory_url:
+    description: Base URL of the Artifactory server (https://<host>/artifactory)
+    required: true
+  artifactory_user:
+    description: Username for Artifactory authentication
+    required: false
+    default: ""
+  artifactory_password:
+    description: Password or token for Artifactory authentication
+    required: false
+    default: ""
+  docker_repository:
+    description: Artifactory Docker repository that holds the images
+    required: false
+    default: pnt-docker
+  strict:
+    description: >
+      "true" fails when the registry cannot be read or a stream has no matching tag. "false" (default) uses the
+      stream tag itself (e.g. 11.1) with a warning
+    required: false
+    default: "false"
+outputs:
+  tags:
+    description: Compact JSON array of image tags, e.g. ["11.1.0.2","11.0.0.5"]
+    value: ${{ steps.resolve.outputs.tags }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve image tags
+      id: resolve
+      shell: bash
+      env:
+        VERSIONS: ${{ inputs.versions }}
+        IMAGE: ${{ inputs.image }}
+        SCOPE: ${{ inputs.scope }}
+        TAG_PATTERN: ${{ inputs.tag_pattern }}
+        COMPANION_IMAGE: ${{ inputs.companion_image }}
+        COMPANION_TAG_SUFFIX: ${{ inputs.companion_tag_suffix }}
+        ARTIFACTORY_URL: ${{ inputs.artifactory_url }}
+        ARTIFACTORY_USER: ${{ inputs.artifactory_user }}
+        ARTIFACTORY_PASSWORD: ${{ inputs.artifactory_password }}
+        DOCKER_REPOSITORY: ${{ inputs.docker_repository }}
+        STRICT: ${{ inputs.strict }}
+      run: bash "$GITHUB_ACTION_PATH/resolve.sh"

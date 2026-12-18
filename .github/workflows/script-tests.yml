@@ -1,14 +1,3 @@
-# ******************************************************************************
-#
-# Pentaho
-#
-# Copyright (C) 2026 by Pentaho Canada Inc. : http://www.pentaho.com
-#
-# Use of this software is governed by the Business Source License included
-# in the LICENSE.TXT file.
-#
-# Change Date: 2030-06-15
-# ******************************************************************************
 name: Script Tests
 
 on:
@@ -21,10 +10,12 @@ on:
       - '.github/workflows/integration-tests-npm.yml'
       - '.github/workflows/merge-npm.yml'
       - '.github/workflows/merge.yml'
+      - '.github/workflows/notify-failsafe-tests.yml'
       - '.github/workflows/notify-pull-request.yml'
       - '.github/workflows/pdi-plugin-compatibility-test.yml'
       - '.github/workflows/pr-npm.yml'
       - '.github/workflows/pr.yml'
+      - '.github/workflows/publish-npm.yml'
 
       - '.github/workflows/script-tests.yml'
 
@@ -75,5 +66,5 @@ jobs:
       - name: Run tests
         shell: bash
         run: |
-          node --test .github/scripts/tests/test-plugin-workflows.cjs .github/scripts/tests/test-scanner-actions.cjs .github/scripts/tests/test-failure-analysis.cjs
+          node --test .github/scripts/tests/test-plugin-workflows.cjs .github/scripts/tests/test-scanner-actions.cjs .github/scripts/tests/test-failure-analysis.cjs .github/scripts/tests/test-publish-npm.cjs .github/scripts/tests/test-merge-workflow.cjs
           npm test --prefix .github/scripts/tests

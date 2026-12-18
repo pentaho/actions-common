@@ -1,14 +1,19 @@
 name: Notify workflow results
-description: Send pull request or integration-test workflow results to Slack.
+description: >
+  Send pull request, integration-test, or release workflow results to Slack. Every message has a colour bar: green on
+  success, red on failure, yellow when cancelled or skipped.
 inputs:
   format:
-    description: Notification format
+    description: >
+      Notification format: pull_request, integration_tests, matrix_integration_tests, or release.
+      matrix_integration_tests is integration_tests without the Version and Server/Project fields, for test matrices
+      whose summary has one line per matrix cell (see failsafe-test-summary)
     default: pull_request
   title:
-    description: Optional title for integration_tests format
+    description: Optional title for integration_tests and matrix_integration_tests formats (default Integration Tests)
     default: ""
   status_icons:
-    description: Include status icons in integration_tests format
+    description: Include status icons in integration_tests and matrix_integration_tests formats
     default: "false"
   results:
     description: Space separated job results for pull_request format
@@ -43,6 +48,15 @@ inputs:
   plugin_version:
     description: Tested plugin version (integration_tests format); empty omits it
     default: ""
+  release_name:
+    description: Product name for release format; defaults to the repository name
+    default: ""
+  release_version:
+    description: Built version for release format; empty omits it
+    default: ""
+  release_result:
+    description: Release job result for release format (success, failure, cancelled, or skipped)
+    default: ""
   channel:
     description: Slack channel
     required: true
@@ -73,6 +87,9 @@ runs:
         TESTS_SUMMARY: ${{ inputs.summary }}
         SERVER_VERSION: ${{ inputs.server_version }}
         PLUGIN_VERSION: ${{ inputs.plugin_version }}
+        RELEASE_NAME: ${{ inputs.release_name }}
+        RELEASE_VERSION: ${{ inputs.release_version }}
+        RELEASE_RESULT: ${{ inputs.release_result }}
         SLACK_CHANNEL: ${{ inputs.channel }}
         WORKFLOW_NAME: ${{ github.workflow }}
         PR_NUMBER: ${{ github.event.pull_request.number }}

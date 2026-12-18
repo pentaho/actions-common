@@ -1,14 +1,3 @@
-# ******************************************************************************
-#
-# Pentaho
-#
-# Copyright (C) 2026 by Pentaho Canada Inc. : http://www.pentaho.com
-#
-# Use of this software is governed by the Business Source License included
-# in the LICENSE.TXT file.
-#
-# Change Date: 2030-06-15
-# ******************************************************************************
 name: Pentaho merge workflow
 on:
   workflow_call:
@@ -65,6 +54,11 @@ on:
         required: false
         default: ""
         description: "Additional directives for the RC Maven command"
+      dry_run:
+        type: boolean
+        required: false
+        default: false
+        description: "Build and test without deploying artifacts, publishing build-info, tagging, creating artifact links, or sending notifications."
       run_snapshot:
         required: false
         type: boolean
@@ -211,12 +205,12 @@ jobs:
           username: ${{ secrets.PENTAHO_CICD_ONE_USER }}
           password: ${{ secrets.PENTAHO_CICD_ONE_KEY }}
 
-      - name: Build code, deploy artifacts & Run tests
+      - name: ${{ inputs.dry_run && 'Build and test (dry run)' || 'Build code, deploy artifacts & Run tests' }}
         id: Build_Unit_Test
         uses: lumada-common-services/gh-composite-actions@stable
         with:
           command: |
-            mvn clean deploy -amd -Daudit \
+            mvn clean ${{ inputs.dry_run && 'verify -P!cicd-release -Dmaven.deploy.skip=true' || 'deploy' }} -amd -Daudit \
             -pl "${{ inputs.modules_to_build || steps.change_detection.outputs.changed_modules }}" \
              ${{ inputs.additional_snapshot_mvn_directives }}
         env:
@@ -239,7 +233,7 @@ jobs:
           working_directory: /tmp/.scannerwork
 
       - name: Report notifications
-        if: always()
+        if: ${{ always() && !inputs.dry_run }}
         uses: lumada-common-services/gh-composite-actions@stable
         env:
           Slack_Token: ${{ secrets.SLACK_TOKEN }}
@@ -439,13 +433,14 @@ jobs:
           username: ${{ secrets.PENTAHO_CICD_ONE_USER }}
           password: ${{ secrets.PENTAHO_CICD_ONE_KEY }}
 
-      - name: Build code, deploy artifacts & Run tests
+      - name: ${{ inputs.dry_run && 'Build and test (dry run)' || 'Build code, deploy artifacts & Run tests' }}
         id: Build_Unit_Test
         uses: lumada-common-services/gh-composite-actions@stable
         with:
           command: |
-            mvn clean deploy -B -Daudit \
-              -Pcicd-release -Dbuild.name=${{ steps.post-setup.outputs.build_name }} -Dbuild.number=${{ steps.post-setup.outputs.build_number }} \
+            mvn clean ${{ inputs.dry_run && 'verify' || 'deploy' }} -B -Daudit \
+              ${{ inputs.dry_run && '-P!cicd-release -Dmaven.deploy.skip=true' || '-Pcicd-release' }} \
+              -Dbuild.name=${{ steps.post-setup.outputs.build_name }} -Dbuild.number=${{ steps.post-setup.outputs.build_number }} \
               -pl "${{ inputs.modules_to_build || steps.change_detection.outputs.changed_modules }}" \
               -amd ${{ inputs.additional_mvn_directives }}
         env:
@@ -466,6 +461,7 @@ jobs:
           artifactory_url: ${{ env.ARTIFACTORY_HOST }}
           artifactory_user: ${{ env.NEXUS_DEPLOY_USER }}
           artifactory_password: ${{ env.NEXUS_DEPLOY_PASSWORD }}
+          dry_run: ${{ inputs.dry_run }}
 
       - name: Sonarqube scan
         id: Sonarqube
@@ -479,18 +475,20 @@ jobs:
           working_directory: /tmp/.scannerwork
 
       - name: Tag release
+        if: ${{ !inputs.dry_run }}
         uses: lumada-common-services/gh-composite-actions@stable
         env:
           Tag_version: "${{ steps.version.outputs.current-tag }}"
           push_tag_only: true
 
       - name: Create artifacts download links
+        if: ${{ !inputs.dry_run }}
         shell: bash
         run: |
           echo "[Full artifacts list](${{ env.ARTIFACTORY_HOST }}/ui/builds/${{ steps.post-setup.outputs.build_name }}/${{ steps.post-setup.outputs.build_number }})" >> $GITHUB_STEP_SUMMARY
 
       - name: Report notifications
-        if: always()
+        if: ${{ always() && !inputs.dry_run }}
         uses: lumada-common-services/gh-composite-actions@stable
         env:
           Slack_Token: ${{ secrets.SLACK_TOKEN }}

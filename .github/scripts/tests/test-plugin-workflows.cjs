@@ -923,6 +923,34 @@ describe("WorkflowScripts", () => {
     assert.deepEqual(w.outputs(), { version: "12.0.1" });
   });
 
+  test("test_plugin_download_keeps_zips_when_unzip_is_false", () => {
+    const folder = path.join(w.base, "plugins folder");
+    const text = w.downloadPlugins({ VERSION: "12.0.1", UNZIP: "false", VERBOSE: "true" });
+    const zips = ["plugin-one", "plugin-two"].map(artifact => path.join(folder, `${artifact}-12.0.1.zip`));
+    assert.equal(w.commands("unzip").length, 0);
+    assert.deepEqual(w.commands("curl").map(call => call.args[4]), zips);
+    for (const [index, zip] of zips.entries()) {
+      assert.equal(fs.readFileSync(zip, "utf8"), w.commands("curl")[index].args.at(-1));
+      assert.ok(text.includes(zip));
+    }
+    assert.deepEqual(w.outputs(), { version: "12.0.1", files: zips.join("\n") });
+    const action = fs.readFileSync(path.join(ACTIONS, "download-plugin-artifacts/action.yml"), "utf8");
+    assert.match(action, /UNZIP: \$\{\{ inputs\.unzip \}\}/);
+    assert.match(action, /value: \$\{\{ steps\.download\.outputs\.files \}\}/);
+  });
+
+  test("test_plugin_download_rejects_invalid_unzip_value", () => {
+    assert.match(w.downloadPlugins({ success: false, UNZIP: "yes" }), /unzip must be true or false, got 'yes'/);
+    assert.ok(!fs.existsSync(w.log));
+    assert.ok(!fs.existsSync(w.output));
+  });
+
+  test("test_plugin_download_failure_names_url_and_repository", () => {
+    const text = w.downloadPlugins({ success: false, FAIL_COMMAND: "curl -LgfsS", UNZIP: "false" });
+    assert.match(text, /::error::Could not download https:\/\/registry\.example\/artifactory\/pntprv-maven-dev\/com\/pentaho\/plugin-one\/11\.0\.0\.4\.338\/plugin-one-11\.0\.0\.4\.338\.zip\. Check that version 11\.0\.0\.4\.338 of plugin-one exists in pntprv-maven-dev\./);
+    assert.ok(!fs.existsSync(w.output));
+  });
+
   test("test_plugin_download_uses_resolved_latest_version", () => {
     fs.writeFileSync(path.join(w.bin, "jq"), STUB, { mode: 0o755 });
     const inputs = {
@@ -1591,6 +1619,34 @@ describe("WorkflowScripts", () => {
     assert.equal(second.status, "success");
   });
 
+  test("test_release_notification_keeps_compact_message_and_run_link", () => {
+    for (const [result, name, version, message, color] of [
+      ["success", "PDI Observability EE", "1.0.0", ":white_check_mark: PDI Observability EE 1.0.0 release: *success*", "good"],
+      ["failure", "PDI & <Tools>", "1.0.0", ":x: PDI &amp; &lt;Tools&gt; 1.0.0 release: *failure*", "danger"],
+      ["skipped", "", "", ":x: repo release: *skipped*", "warning"],
+      ["cancelled", "", "", ":x: repo release: *cancelled*", "warning"],
+    ]) {
+      fs.rmSync(w.output, { force: true });
+      w.runScript("notify-slack/payload.sh", {
+        FORMAT: "release",
+        SLACK_CHANNEL: "ci",
+        RELEASE_RESULT: result,
+        RELEASE_NAME: name,
+        RELEASE_VERSION: version,
+        GITHUB_SERVER_URL: "https://github.com",
+        GITHUB_REPOSITORY: "owner/repo",
+        GITHUB_RUN_ID: "123",
+      });
+      const outputs = w.outputs();
+      assert.equal(outputs.title, `${name || "repo"} release`);
+      const text = `${message} - <https://github.com/owner/repo/actions/runs/123|run>`;
+      assert.deepEqual(JSON.parse(outputs.json), {
+        channel: "ci",
+        attachments: [{ fallback: text, text, mrkdwn_in: ["text"], color }],
+      });
+    }
+  });
+
   test("test_shared_notification_preserves_integration_test_message", () => {
     w.runScript("notify-slack/payload.sh", {
       FORMAT: "integration_tests",
@@ -1613,7 +1669,7 @@ describe("WorkflowScripts", () => {
     });
     const payload = JSON.parse(w.outputs().json);
     assert.equal(payload.status, "failure");
-    assert.equal(payload.attachments[0].title, "Pentaho Plugin Integration Tests");
+    assert.equal(payload.attachments[0].title, "Integration Tests");
     assert.deepEqual(payload.attachments[0].fields.map(field => field.value), [
       "Event: <https://github.com/owner/repo/actions/runs/123|schedule>",
       "Status: failure",
@@ -1724,5 +1780,455 @@ describe("WorkflowScripts", () => {
         });
       }
     }
+  });
+
+  describe("get-image-tags", () => {
+    const CLIENT_TAGS = ["11.0", "11.0.0.1", "11.0.0.10", "11.0.0.2", "11.0.0.5", "11.1.0.1", "11.1.0.2", "11.1.0.3",
+      "12.0-SNAPSHOT", "latest"];
+    const SERVER_TAGS = ["11.0.0.1-pgsql", "11.0.0.2-pgsql", "11.0.0.5-pgsql", "11.0.0.10-pgsql", "11.1.0.1-pgsql",
+      "11.1.0.2-pgsql", "11.1.0.3", "11.1.0.2-mysql"];
+
+    // Serves the registry tag lists; FAIL_IMAGE makes one image unreadable.
+    function stubRegistry(client = CLIENT_TAGS, server = SERVER_TAGS) {
+      fs.writeFileSync(path.join(w.bin, "curl"), `#!/bin/bash
+printf '%s\\n' "$*" >> "$CURL_LOG"
+url="\${@: -1}"
+case "$url" in
+  *"/$FAIL_IMAGE/"*) exit 22 ;;
+  */automation/pdi-client/tags/list*) echo '${JSON.stringify({ name: "automation/pdi-client", tags: client })}' ;;
+  */automation/pentaho-server/tags/list*) echo '${JSON.stringify({ name: "automation/pentaho-server", tags: server })}' ;;
+  *) exit 22 ;;
+esac
+`, { mode: 0o755 });
+    }
+
+    function resolve(versions, { success = true, ...env } = {}) {
+      const text = w.runScript("get-image-tags/resolve.sh", {
+        success,
+        VERSIONS: versions,
+        SCOPE: "latest",
+        ARTIFACTORY_URL: "https://registry.example/artifactory/",
+        ARTIFACTORY_USER: "",
+        ARTIFACTORY_PASSWORD: "",
+        DOCKER_REPOSITORY: "pnt-docker",
+        IMAGE: "automation/pdi-client",
+        TAG_PATTERN: "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$",
+        COMPANION_IMAGE: "automation/pentaho-server",
+        COMPANION_TAG_SUFFIX: "-pgsql",
+        STRICT: "false",
+        CURL_LOG: path.join(w.base, "curl.log"),
+        FAIL_IMAGE: "none",
+        ...env,
+      });
+      const tags = success ? JSON.parse(w.outputs().tags) : undefined;
+      return { text, tags };
+    }
+
+    function curlCalls() {
+      const log = path.join(w.base, "curl.log");
+      return fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : [];
+    }
+
+    beforeEach(() => stubRegistry());
+
+    test("test_image_tags_scopes", () => {
+      for (const [scope, expected] of [
+        ["newest", ["11.1.0.2"]],
+        ["latest", ["11.1.0.2", "11.0.0.10"]],
+        ["all", ["11.1.0.1", "11.1.0.2", "11.0.0.1", "11.0.0.2", "11.0.0.5", "11.0.0.10"]],
+      ]) {
+        subtest(`scope=${scope}`, () => {
+          fs.rmSync(w.output, { force: true });
+          assert.deepEqual(resolve(" 11.1 , 11.0 ", { SCOPE: scope }).tags, expected);
+        });
+      }
+    });
+
+    test("test_image_tags_keep_exact_tags_and_drop_duplicates", () => {
+      const { tags } = resolve("11.0.0.4,11.0,11.0.0.10,12.0-SNAPSHOT", { SCOPE: "newest" });
+      assert.deepEqual(tags, ["11.0.0.4", "11.0.0.10", "12.0-SNAPSHOT"]);
+    });
+
+    test("test_image_tags_without_streams_do_not_call_registry", () => {
+      assert.deepEqual(resolve("11.0.0.4").tags, ["11.0.0.4"]);
+      assert.deepEqual(curlCalls(), []);
+    });
+
+    test("test_image_tags_server_check_can_be_disabled", () => {
+      assert.deepEqual(resolve("11.1", { COMPANION_IMAGE: "" }).tags, ["11.1.0.3"]);
+      assert.equal(curlCalls().length, 1);
+    });
+
+    test("test_image_tags_authenticate_only_with_credentials", () => {
+      resolve("11.1", { ARTIFACTORY_USER: "test-user" });
+      for (const call of curlCalls()) {
+        assert.doesNotMatch(call, /-u /);
+      }
+      fs.rmSync(path.join(w.base, "curl.log"));
+      fs.rmSync(w.output, { force: true });
+      resolve("11.1", { ARTIFACTORY_USER: "test-user", ARTIFACTORY_PASSWORD: "test-password" });
+      const calls = curlCalls();
+      assert.equal(calls.length, 2);
+      for (const call of calls) {
+        assert.match(call, /-u test-user:test-password /);
+      }
+      assert.match(calls[0], /https:\/\/registry\.example\/artifactory\/api\/docker\/pnt-docker\/v2\/automation\/pdi-client\/tags\/list\?n=10000$/);
+      assert.match(calls[1], /\/v2\/automation\/pentaho-server\/tags\/list\?n=10000$/);
+    });
+
+    test("test_image_tags_fall_back_to_stream_tags", () => {
+      for (const [name, env, expected, warning] of [
+        ["client unreadable", { FAIL_IMAGE: "automation/pdi-client" }, ["11.1", "9.9"], /Could not read the tags of automation\/pdi-client/],
+        ["no patch tag", {}, ["11.1.0.2", "9.9"], /No tag found for stream 9\.9/],
+        ["server unreadable", { FAIL_IMAGE: "automation/pentaho-server" }, ["11.1.0.3", "9.9"], /Could not read the tags of automation\/pentaho-server/],
+      ]) {
+        subtest(name, () => {
+          fs.rmSync(w.output, { force: true });
+          const { text, tags } = resolve("11.1,9.9", env);
+          assert.deepEqual(tags, expected);
+          assert.match(text, /::warning::/);
+          assert.match(text, warning);
+        });
+      }
+    });
+
+    test("test_image_tags_strict_mode_fails_instead_of_falling_back", () => {
+      for (const [name, env] of [
+        ["client unreadable", { FAIL_IMAGE: "automation/pdi-client" }],
+        ["server unreadable", { FAIL_IMAGE: "automation/pentaho-server" }],
+        ["no patch tag", { VERSIONS: "9.9" }],
+      ]) {
+        subtest(name, () => {
+          const { text } = resolve("11.1", { STRICT: "true", success: false, ...env });
+          assert.match(text, /::error::/);
+        });
+      }
+    });
+
+    test("test_image_tags_reject_invalid_input", () => {
+      for (const [name, versions, env, error] of [
+        ["bad item", "11.1,11.1;rm", {}, /is not a valid stream or image tag/],
+        ["bad scope", "11.1", { SCOPE: "every" }, /Unknown scope 'every'/],
+        ["no item", " , ", {}, /No image tag resolved/],
+      ]) {
+        subtest(name, () => {
+          const { text } = resolve(versions, { success: false, ...env });
+          assert.match(text, error);
+          assert.equal(fs.existsSync(w.output) ? w.outputs().tags : undefined, undefined);
+        });
+      }
+    });
+
+    test("test_image_tags_defaults_are_generic", () => {
+      const { tags } = resolve("11.0", { TAG_PATTERN: "", COMPANION_IMAGE: "", COMPANION_TAG_SUFFIX: "" });
+      assert.deepEqual(tags, ["11.0.0.10"]);
+      assert.equal(curlCalls().length, 1);
+      const action = fs.readFileSync(path.join(ACTIONS, "get-image-tags/action.yml"), "utf8");
+      assert.doesNotMatch(action, /pdi|automation\//i);
+    });
+
+    test("test_image_tags_require_image", () => {
+      const { text } = resolve("11.1", { IMAGE: "", success: false });
+      assert.match(text, /IMAGE is required/);
+    });
+
+    test("test_image_tags_action_wiring", () => {
+      const action = fs.readFileSync(path.join(ACTIONS, "get-image-tags/action.yml"), "utf8");
+      assert.match(action, /run: bash "\$GITHUB_ACTION_PATH\/resolve\.sh"/);
+      assert.match(action, /value: \$\{\{ steps\.resolve\.outputs\.tags \}\}/);
+      for (const [variable, input] of [
+        ["VERSIONS", "versions"], ["SCOPE", "scope"], ["ARTIFACTORY_URL", "artifactory_url"],
+        ["ARTIFACTORY_USER", "artifactory_user"], ["ARTIFACTORY_PASSWORD", "artifactory_password"],
+        ["DOCKER_REPOSITORY", "docker_repository"], ["IMAGE", "image"], ["TAG_PATTERN", "tag_pattern"],
+        ["COMPANION_IMAGE", "companion_image"], ["COMPANION_TAG_SUFFIX", "companion_tag_suffix"], ["STRICT", "strict"],
+      ]) {
+        assert.match(action, new RegExp(`${variable}: \\$\\{\\{ inputs\\.${input} \\}\\}`));
+      }
+    });
+  });
+
+  describe("notify-slack colours and matrix_integration_tests", () => {
+    const BASE = {
+      SLACK_CHANNEL: "ci",
+      WORKFLOW_NAME: "Workflow",
+      BRANCH: "master",
+      EVENT_NAME: "push",
+      GITHUB_SERVER_URL: "https://github.com",
+      GITHUB_REPOSITORY: "owner/repo",
+      GITHUB_RUN_ID: "123",
+      GITHUB_ACTOR: "tester",
+    };
+
+    function payload(env) {
+      fs.rmSync(w.output, { force: true });
+      w.runScript("notify-slack/payload.sh", { ...BASE, ...env });
+      return { title: w.outputs().title, json: JSON.parse(w.outputs().json) };
+    }
+
+    test("test_matrix_integration_notification_omits_server_fields", () => {
+      const summary = "PDI 11.1.0.2 PAN: 3 total, ✅ 3 passed, ❌ 0 failed, ⏭️ 0 skipped\nPDI 11.1.0.2 CARTE: no results found";
+      const { title, json } = payload({
+        FORMAT: "matrix_integration_tests",
+        STATUS_ICONS: "true",
+        SETUP_RESULT: "success",
+        TESTS_RESULT: "failure",
+        TESTS_SUMMARY: summary,
+        SERVER_VERSION: "11.1",
+        PLUGIN_VERSION: "1.0.0",
+      });
+      assert.equal(title, "Integration Tests");
+      assert.equal(json.status, "failure");
+      assert.equal(json.attachments[0].title, "Integration Tests");
+      assert.equal(json.attachments[0].color, "danger");
+      assert.deepEqual(json.attachments[0].fields.map(field => field.value), [
+        "Event: <https://github.com/owner/repo/actions/runs/123|push>",
+        "Status: failure ❌",
+        "Branch: master",
+        summary,
+        "Setup: success, Integration tests: failure",
+      ]);
+    });
+
+    test("test_matrix_integration_notification_uses_custom_title", () => {
+      const { title, json } = payload({
+        FORMAT: "matrix_integration_tests",
+        NOTIFICATION_TITLE: "OTEL [Merge]",
+        SETUP_RESULT: "success",
+        TESTS_RESULT: "success",
+      });
+      assert.equal(title, "OTEL [Merge]");
+      assert.equal(json.attachments[0].title, "OTEL [Merge]");
+      assert.ok(json.attachments[0].fields.some(field => field.value === "Tests: no results found"));
+    });
+
+    test("test_notification_colour_follows_status", () => {
+      for (const [format, env, color] of [
+        ["pull_request", { RESULTS: "success success", PR_NUMBER: "42", PR_URL: "https://github.com/owner/repo/pull/42" }, "good"],
+        ["pull_request", { RESULTS: "success failure", PR_NUMBER: "42", PR_URL: "https://github.com/owner/repo/pull/42" }, "danger"],
+        ["pull_request", { RESULTS: "success cancelled", PR_NUMBER: "42", PR_URL: "https://github.com/owner/repo/pull/42" }, "warning"],
+        ["integration_tests", { SETUP_RESULT: "success", TESTS_RESULT: "success" }, "good"],
+        ["integration_tests", { SETUP_RESULT: "success", TESTS_RESULT: "skipped" }, "warning"],
+        ["matrix_integration_tests", { SETUP_RESULT: "failure", TESTS_RESULT: "skipped" }, "danger"],
+        ["matrix_integration_tests", { SETUP_RESULT: "success", TESTS_RESULT: "cancelled" }, "warning"],
+      ]) {
+        subtest(`${format} ${JSON.stringify(env)}`, () => {
+          const { json } = payload({ FORMAT: format, ...env });
+          assert.ok(json.attachments.length > 0);
+          for (const attachment of json.attachments) assert.equal(attachment.color, color);
+        });
+      }
+    });
+
+    test("test_notify_slack_action_documents_matrix_format", () => {
+      const action = fs.readFileSync(path.join(ACTIONS, "notify-slack/action.yml"), "utf8");
+      assert.match(action, /matrix_integration_tests/);
+    });
+  });
+
+  describe("failsafe-test-summary", () => {
+    const MATRIX = JSON.stringify({
+      include: [
+        { pdi_version: "11.1.0.2", execution_type: "PAN" },
+        { pdi_version: "11.1.0.2", execution_type: "CARTE" },
+        { pdi_version: "11.0.0.5", execution_type: "SERVER" },
+      ],
+    });
+
+    const TEMPLATES = {
+      DIRECTORY_TEMPLATE: "failsafe-reports-{pdi_version}-{execution_type}",
+      LABEL_TEMPLATE: "PDI {pdi_version} {execution_type}",
+    };
+
+    function report(relative, { completed = 0, errors = 0, failures = 0, skipped = 0 } = {}) {
+      const file = path.join(w.base, "reports", relative, "failsafe-summary.xml");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `<?xml version="1.0" encoding="UTF-8"?>
+<failsafe-summary result="${failures + errors ? 255 : 0}" timeout="false">
+  <completed>${completed}</completed>
+  <errors>${errors}</errors>
+  <failures>${failures}</failures>
+  <skipped>${skipped}</skipped>
+  <failureMessage/>
+</failsafe-summary>
+`);
+    }
+
+    function summarize(env = {}) {
+      fs.rmSync(w.output, { force: true });
+      fs.rmSync(w.summary, { force: true });
+      const text = w.runScript("failsafe-test-summary/summarize.cjs", {
+        SEARCH_DIRECTORY: "reports",
+        MATRIX: "",
+        DIRECTORY_TEMPLATE: "",
+        LABEL_TEMPLATE: "",
+        SUMMARY_FORMAT: "",
+        ...env,
+      });
+      return { text, outputs: env.success === false ? {} : w.outputs() };
+    }
+
+    test("test_failsafe_summary_lists_matrix_cells", () => {
+      report("failsafe-reports-11.1.0.2-PAN", { completed: 5, skipped: 1 });
+      report("failsafe-reports-11.1.0.2-CARTE/integration-test/target/failsafe-reports", { completed: 4, failures: 1, errors: 1 });
+      const { outputs } = summarize({ MATRIX, ...TEMPLATES });
+      assert.equal(outputs.summary, [
+        "PDI 11.1.0.2 PAN: 5 total, ✅ 4 passed, ❌ 0 failed, ⏭️ 1 skipped",
+        "PDI 11.1.0.2 CARTE: 4 total, ✅ 2 passed, ❌ 2 failed, ⏭️ 0 skipped",
+        "PDI 11.0.0.5 SERVER: no results found",
+      ].join("\n"));
+      assert.deepEqual([outputs.total, outputs.passed, outputs.failed, outputs.skipped, outputs.found],
+        ["9", "6", "2", "1", "true"]);
+      const markdown = fs.readFileSync(w.summary, "utf8");
+      assert.match(markdown, /\| PDI 11\.0\.0\.5 SERVER \| - \| - \| - \| - \|/);
+      assert.match(markdown, /\| \*\*Total\*\* \| \*\*9\*\* \| \*\*6\*\* \| \*\*2\*\* \| \*\*1\*\* \|/);
+    });
+
+    test("test_failsafe_summary_accepts_array_matrix_and_compact_format", () => {
+      report("failsafe-reports-11.1.0.2-PAN", { completed: 2 });
+      const { outputs } = summarize({
+        MATRIX: JSON.stringify([{ pdi_version: "11.1.0.2", execution_type: "PAN" }, { pdi_version: "11.1.0.2", execution_type: "CARTE" }]),
+        SUMMARY_FORMAT: "compact",
+        ...TEMPLATES,
+      });
+      assert.equal(outputs.summary,
+        "PDI 11.1.0.2 PAN: 2 total, ✅ 2 passed, ❌ 0 failed, ⏭️ 0 skipped; PDI 11.1.0.2 CARTE: no results found");
+    });
+
+    test("test_failsafe_summary_custom_templates", () => {
+      report("it-PAN", { completed: 1 });
+      const { outputs } = summarize({
+        MATRIX: JSON.stringify([{ mode: "PAN" }]),
+        DIRECTORY_TEMPLATE: "it-{mode}",
+        LABEL_TEMPLATE: "Mode {mode}",
+      });
+      assert.equal(outputs.summary, "Mode PAN: 1 total, ✅ 1 passed, ❌ 0 failed, ⏭️ 0 skipped");
+    });
+
+    test("test_failsafe_summary_labels_cells_by_directory_without_label_template", () => {
+      report("failsafe-reports-linux-21", { completed: 1 });
+      const { outputs } = summarize({
+        MATRIX: JSON.stringify([{ os: "linux", java: 21 }, { os: "windows", java: 17 }]),
+        DIRECTORY_TEMPLATE: "failsafe-reports-{os}-{java}",
+      });
+      assert.equal(outputs.summary, [
+        "linux-21: 1 total, ✅ 1 passed, ❌ 0 failed, ⏭️ 0 skipped",
+        "windows-17: no results found",
+      ].join("\n"));
+    });
+
+    test("test_failsafe_summary_action_has_no_product_defaults", () => {
+      const action = fs.readFileSync(path.join(ACTIONS, "failsafe-test-summary/action.yml"), "utf8");
+      const script = fs.readFileSync(path.join(ACTIONS, "failsafe-test-summary/summarize.cjs"), "utf8");
+      for (const text of [action, script]) assert.doesNotMatch(text, /pdi|execution_type/i);
+    });
+
+    test("test_failsafe_summary_discovers_reports_without_matrix", () => {
+      report("failsafe-reports-11.1.0.2-SERVER", { completed: 3, failures: 1 });
+      report("other", { completed: 1, skipped: 1 });
+      const { outputs } = summarize({ VERBOSE: "true" });
+      assert.equal(outputs.summary, [
+        "11.1.0.2-SERVER: 3 total, ✅ 2 passed, ❌ 1 failed, ⏭️ 0 skipped",
+        "other: 1 total, ✅ 0 passed, ❌ 0 failed, ⏭️ 1 skipped",
+      ].join("\n"));
+    });
+
+    test("test_failsafe_summary_without_reports", () => {
+      const { outputs } = summarize({ MATRIX, ...TEMPLATES });
+      assert.equal(outputs.summary, "Tests: no results found");
+      assert.equal(outputs.found, "false");
+      assert.equal(outputs.total, "0");
+      assert.match(fs.readFileSync(w.summary, "utf8"), /No test results found\./);
+    });
+
+    test("test_failsafe_summary_rejects_invalid_input", () => {
+      for (const [name, env, error] of [
+        ["bad json", { MATRIX: "{" }, /The matrix is not valid JSON/],
+        ["bad shape", { MATRIX: "{\"include\": 3}" }, /must be a JSON array of objects/],
+        ["no template", { MATRIX }, /directory template is required with a matrix/],
+        ["unknown key", { MATRIX: JSON.stringify([{ mode: "PAN" }]), ...TEMPLATES }, /placeholder \{pdi_version\} is not a matrix key/],
+        ["traversal", { MATRIX: JSON.stringify([{ pdi_version: "../..", execution_type: "x" }]), DIRECTORY_TEMPLATE: "{pdi_version}" },
+          /must be a single directory name/],
+        ["separator", { MATRIX: JSON.stringify([{ pdi_version: "a/b", execution_type: "x" }]), ...TEMPLATES }, /must be a single directory name/],
+        ["format", { SUMMARY_FORMAT: "table" }, /must be multiline or compact/],
+      ]) {
+        subtest(name, () => {
+          const { text } = summarize({ success: false, ...env });
+          assert.match(text, /::error::Unable to summarize test results/);
+          assert.match(text, error);
+        });
+      }
+    });
+
+    test("test_failsafe_summary_action_wiring", () => {
+      const action = fs.readFileSync(path.join(ACTIONS, "failsafe-test-summary/action.yml"), "utf8");
+      assert.match(action, /run: node "\$GITHUB_ACTION_PATH\/summarize\.cjs"/);
+      for (const output of ["summary", "total", "passed", "failed", "skipped", "found"]) {
+        assert.match(action, new RegExp(`value: \\$\\{\\{ steps\\.summarize\\.outputs\\.${output} \\}\\}`));
+      }
+      for (const [variable, input] of [
+        ["SEARCH_DIRECTORY", "search_directory"], ["MATRIX", "matrix"], ["DIRECTORY_TEMPLATE", "directory_template"],
+        ["LABEL_TEMPLATE", "label_template"], ["DIRECTORY_PREFIX", "directory_prefix"],
+        ["SUMMARY_FORMAT", "summary_format"], ["VERBOSE", "verbose"],
+      ]) {
+        assert.match(action, new RegExp(`${variable}: \\$\\{\\{ inputs\\.${input} \\}\\}`));
+      }
+    });
+  });
+
+  describe("notify-failsafe-tests workflow", () => {
+    const WORKFLOW = path.join(ACTIONS, "..", "workflows", "notify-failsafe-tests.yml");
+
+    // Extracts the run block of the "Compose the title" step.
+    function titleScript() {
+      const lines = fs.readFileSync(WORKFLOW, "utf8").split("\n");
+      const start = lines.findIndex(line => line.includes("name: Compose the title"));
+      const run = lines.findIndex((line, index) => index > start && line.trim() === "run: |");
+      const indent = lines[run].indexOf("run:") + 2;
+      const body = [];
+      for (const line of lines.slice(run + 1)) {
+        if (line.trim() && line.search(/\S/) < indent) break;
+        body.push(line.slice(indent));
+      }
+      return body.join("\n");
+    }
+
+    test("test_notify_failsafe_title_names_run_kind", () => {
+      const script = path.join(w.base, "title.sh");
+      fs.writeFileSync(script, titleScript());
+      for (const [event, prTitle, description, expected] of [
+        ["pull_request", "Fix\nexporter", "", "IT | [PR] Fix exporter"],
+        ["push", "", "Merge to master", "IT | [Merge] Merge to master"],
+        ["workflow_dispatch", "", "", "IT | [Manual] run"],
+        ["schedule", "", "Daily", "IT | [Scheduled] Daily"],
+      ]) {
+        subtest(event, () => {
+          fs.rmSync(w.output, { force: true });
+          const result = spawnSync("bash", ["-eo", "pipefail", script], {
+            env: { ...w.env, EVENT: event, PR_TITLE: prTitle, TITLE: "IT", DESCRIPTION: description },
+            encoding: "utf8",
+          });
+          assert.equal(result.status, 0, result.stderr);
+          assert.equal(w.outputs().title, expected);
+        });
+      }
+    });
+
+    test("test_notify_failsafe_workflow_wiring", () => {
+      const workflow = fs.readFileSync(WORKFLOW, "utf8");
+      assert.doesNotMatch(workflow, /pdi|execution_type/i);
+      assert.match(workflow, /uses: pentaho\/actions-common\/\.github\/actions\/failsafe-test-summary@stable/);
+      assert.match(workflow, /uses: pentaho\/actions-common\/\.github\/actions\/notify-slack@stable/);
+      assert.match(workflow, /format: matrix_integration_tests/);
+      assert.match(workflow, /pattern: \$\{\{ inputs\.artifact_pattern \}\}/);
+      assert.match(workflow, /search_directory: reports/);
+      assert.match(workflow, /token: \$\{\{ secrets\.SLACK_TOKEN \}\}/);
+      for (const input of ["matrix", "directory_template", "label_template", "directory_prefix"]) {
+        assert.match(workflow, new RegExp(`${input}: \\$\\{\\{ inputs\\.${input} \\}\\}`));
+      }
+      for (const [input, value] of [["setup_result", "inputs.setup_result"], ["tests_result", "inputs.tests_result"],
+        ["summary", "steps.summary.outputs.summary"], ["title", "steps.title.outputs.title"], ["channel", "inputs.slack_channels"]]) {
+        assert.match(workflow, new RegExp(`${input}: \\$\\{\\{ ${value.replace(/\./g, "\\.")} \\}\\}`));
+      }
+    });
   });
 });

@@ -54,6 +54,8 @@ jobs:
       add_npm_buildinfo: true
 ```
 
+`merge.yml` forwards its `dry_run` input. The preview still reads the existing Artifactory build-info for the same build name and number; it does not update the build or request an Xray reindex. A merge dry run does not publish that build first, so if npm modules are found but no matching build-info exists, the action warns by default and no preview file is written.
+
 | Input | Default | Effect |
 |---|---|---|
 | `build_name`, `build_number` | required | The published build (`-Dbuild.name`/`-Dbuild.number`) |

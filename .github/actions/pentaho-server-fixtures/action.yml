@@ -1,14 +1,3 @@
-# ******************************************************************************
-#
-# Pentaho
-#
-# Copyright (C) 2026 by Pentaho Canada Inc. : http://www.pentaho.com
-#
-# Use of this software is governed by the Business Source License included
-# in the LICENSE.TXT file.
-#
-# Change Date: 2030-06-15
-# ******************************************************************************
 name: Stage Pentaho Server fixtures
 description: >
   Stage the Pentaho repository SQL scripts (read from the Pentaho Server image) and the logs

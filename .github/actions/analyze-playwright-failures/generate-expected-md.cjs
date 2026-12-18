@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-/* ******************************************************************************
- *
- * Pentaho
- *
- * Copyright (C) 2026 by Pentaho Canada Inc. : http://www.pentaho.com
- *
- * Use of this software is governed by the Business Source License included
- * in the LICENSE.TXT file.
- *
- * Change Date: 2030-06-15
- ******************************************************************************/
 "use strict";
 const { existsSync, realpathSync, readFileSync, rmSync, statSync, writeFileSync } = require("node:fs");
 const { isAbsolute, relative, resolve, sep, win32 } = require("node:path");

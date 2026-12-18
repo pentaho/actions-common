@@ -1,0 +1,127 @@
+# Posts the Maven Failsafe results of a test matrix to Slack: downloads the report artifacts of the matrix jobs,
+# summarizes them with failsafe-test-summary (one line per matrix cell) and sends a matrix_integration_tests
+# notify-slack message. Call it from a job that needs the setup and test jobs, with if: always(), and
+# secrets: inherit (SLACK_TOKEN).
+name: Pentaho Failsafe test matrix notification workflow
+on:
+  workflow_call:
+    inputs:
+      slack_channels:
+        type: string
+        required: true
+        description: "Slack channel(s) to send the notification to"
+      setup_result:
+        type: string
+        required: true
+        description: "Result of the job that prepares the tests, e.g. needs.setup.result"
+      tests_result:
+        type: string
+        required: true
+        description: "Result of the matrix test job, e.g. needs.tests.result"
+      matrix:
+        type: string
+        required: false
+        default: ""
+        description: "Matrix of the test job (JSON object with include, or array). Empty: every report found is a cell"
+      artifact_pattern:
+        type: string
+        required: false
+        default: "failsafe-reports-*"
+        description: "Glob of the report artifacts uploaded by the matrix jobs"
+      directory_template:
+        type: string
+        required: false
+        default: ""
+        description: "Artifact name of a cell, with {key} placeholders of the matrix, e.g. failsafe-reports-{os}-{java}. Required with matrix"
+      label_template:
+        type: string
+        required: false
+        default: ""
+        description: "Label of a cell's line, with {key} placeholders, e.g. '{os} java {java}'. Empty: the artifact name without directory_prefix"
+      directory_prefix:
+        type: string
+        required: false
+        default: "failsafe-reports-"
+        description: "Prefix removed from an artifact name to label a cell without label_template"
+      title:
+        type: string
+        required: false
+        default: "Integration Tests"
+        description: "Message title. The run kind ([PR], [Merge], [Manual] or [Scheduled]) and the pull request title or description are appended"
+      description:
+        type: string
+        required: false
+        default: ""
+        description: "Short description of the run, appended to the title of non pull request runs"
+      status_icons:
+        type: boolean
+        required: false
+        default: true
+        description: "Add a status icon to the Status field"
+      runs_on:
+        type: string
+        required: false
+        default: "ubuntu-latest"
+        description: "Runner label of the notification job; it needs node and jq"
+      verbose:
+        type: boolean
+        required: false
+        default: false
+        description: "Print the parsed reports and the resolved notification status"
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    name: Slack Notification
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 5
+    steps:
+      - name: Download the test reports
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ inputs.artifact_pattern }}
+          path: reports
+
+      - name: Summarize the test reports
+        id: summary
+        uses: pentaho/actions-common/.github/actions/failsafe-test-summary@stable
+        with:
+          search_directory: reports
+          matrix: ${{ inputs.matrix }}
+          directory_template: ${{ inputs.directory_template }}
+          label_template: ${{ inputs.label_template }}
+          directory_prefix: ${{ inputs.directory_prefix }}
+          verbose: ${{ inputs.verbose }}
+
+      - name: Compose the title
+        id: title
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          TITLE: ${{ inputs.title }}
+          DESCRIPTION: ${{ inputs.description }}
+        run: |
+          case "$EVENT" in
+            pull_request|pull_request_target) kind="PR"; detail="$PR_TITLE" ;;
+            push) kind="Merge"; detail="$DESCRIPTION" ;;
+            workflow_dispatch) kind="Manual"; detail="$DESCRIPTION" ;;
+            *) kind="Scheduled"; detail="$DESCRIPTION" ;;
+          esac
+          title="$TITLE | [$kind] ${detail:-run}"
+          echo "title=${title//[$'\r\n']/ }" >> "$GITHUB_OUTPUT"
+
+      - name: Post the result to Slack
+        uses: pentaho/actions-common/.github/actions/notify-slack@stable
+        with:
+          format: matrix_integration_tests
+          title: ${{ steps.title.outputs.title }}
+          status_icons: ${{ inputs.status_icons }}
+          setup_result: ${{ inputs.setup_result }}
+          tests_result: ${{ inputs.tests_result }}
+          summary: ${{ steps.summary.outputs.summary }}
+          channel: ${{ inputs.slack_channels }}
+          token: ${{ secrets.SLACK_TOKEN }}
+          verbose: ${{ inputs.verbose }}

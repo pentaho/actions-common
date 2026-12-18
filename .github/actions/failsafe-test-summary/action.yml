@@ -1,0 +1,74 @@
+name: Summarize Failsafe test results
+description: >
+  Summarize Maven Failsafe results (failsafe-summary.xml) of a test matrix, one line per matrix cell, in the format of
+  playwright-test-summary (e.g. "Linux java 21: 12 total, ✅ 11 passed, ❌ 1 failed, ⏭️ 0 skipped"). Download the
+  report artifacts of the matrix jobs into search_directory first (actions/download-artifact without merge-multiple).
+inputs:
+  search_directory:
+    description: Directory holding one sub-directory per matrix cell (the downloaded report artifacts)
+    required: false
+    default: "."
+  matrix:
+    description: >
+      Matrix of the test jobs: a JSON object with an include array, or a JSON array of objects. A cell without a
+      report gets "no results found". Empty: every directory holding a failsafe-summary.xml is a cell, labelled by its
+      name without directory_prefix
+    required: false
+    default: ""
+  directory_template:
+    description: >
+      Directory of a cell's report below search_directory, required with matrix; {key} is replaced by the cell value
+      of key, e.g. "failsafe-reports-{os}-{java}"
+    required: false
+    default: ""
+  label_template:
+    description: >
+      Label of a cell's line; {key} is replaced by the cell value of key, e.g. "{os} java {java}". Empty: the
+      directory name without directory_prefix
+    required: false
+    default: ""
+  directory_prefix:
+    description: Prefix removed from a directory name to label a cell without label_template
+    required: false
+    default: "failsafe-reports-"
+  summary_format:
+    description: "multiline (one cell per line) or compact (cells separated by ; )"
+    required: false
+    default: multiline
+  verbose:
+    description: Print the parsed report paths
+    required: false
+    default: "false"
+outputs:
+  summary:
+    description: Human-readable summary of the test counts, one line per cell
+    value: ${{ steps.summarize.outputs.summary }}
+  total:
+    description: Total number of tests
+    value: ${{ steps.summarize.outputs.total }}
+  passed:
+    description: Number of passed tests
+    value: ${{ steps.summarize.outputs.passed }}
+  failed:
+    description: Number of failed tests (failures and errors)
+    value: ${{ steps.summarize.outputs.failed }}
+  skipped:
+    description: Number of skipped tests
+    value: ${{ steps.summarize.outputs.skipped }}
+  found:
+    description: "true when at least one report was parsed"
+    value: ${{ steps.summarize.outputs.found }}
+runs:
+  using: composite
+  steps:
+    - id: summarize
+      shell: bash
+      env:
+        SEARCH_DIRECTORY: ${{ inputs.search_directory }}
+        MATRIX: ${{ inputs.matrix }}
+        DIRECTORY_TEMPLATE: ${{ inputs.directory_template }}
+        LABEL_TEMPLATE: ${{ inputs.label_template }}
+        DIRECTORY_PREFIX: ${{ inputs.directory_prefix }}
+        SUMMARY_FORMAT: ${{ inputs.summary_format }}
+        VERBOSE: ${{ inputs.verbose }}
+      run: node "$GITHUB_ACTION_PATH/summarize.cjs"
