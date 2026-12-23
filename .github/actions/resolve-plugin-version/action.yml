@@ -43,10 +43,10 @@ outputs:
     description: Resolved plugin version
     value: ${{ steps.resolve.outputs.version }}
   repository:
-    description: Artifactory Maven repository holding the resolved version
+    description: Artifactory Maven repository holding the resolved version (RC repository for release candidates and snapshots)
     value: ${{ steps.resolve.outputs.repository }}
   kind:
-    description: "released (latest release), rc (release candidate) or previous (older release)"
+    description: "released (latest release), rc (release candidate) or previous (older release or snapshot)"
     value: ${{ steps.resolve.outputs.kind }}
   latest_released:
     description: Latest released version

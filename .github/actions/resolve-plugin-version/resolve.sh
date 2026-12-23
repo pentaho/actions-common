@@ -26,6 +26,8 @@ highest() { grep -E "$1" | sort -V | tail -n 1 || true; }
 
 is_rc() { [[ "$1" =~ -rc\.[0-9]+$ ]]; }
 
+is_snapshot() { [[ "$1" == *-SNAPSHOT ]]; }
+
 release_versions="$(versions "$RELEASE_REPOSITORY")"
 latest_released="$(printf '%s\n' "$release_versions" | highest '^[0-9]+(\.[0-9]+)*$')"
 
@@ -62,6 +64,9 @@ if is_rc "$version"; then
 elif [[ "$version" == "$latest_released" ]]; then
   kind=released
   repository="$RELEASE_REPOSITORY"
+elif is_snapshot "$version"; then
+  kind=previous
+  repository="$RC_REPOSITORY"
 else
   kind=previous
   repository="$RELEASE_REPOSITORY"

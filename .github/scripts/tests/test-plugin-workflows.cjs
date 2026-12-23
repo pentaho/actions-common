@@ -1255,7 +1255,7 @@ describe("WorkflowScripts", () => {
     const ctrfFolder = path.join(w.base, "core/automation/test-results");
     fs.mkdirSync(ctrfFolder, { recursive: true });
     fs.writeFileSync(path.join(ctrfFolder, "ctrf-report.json"), JSON.stringify({
-      results: { tests: [{ status: "passed", suite: "chrome > a.spec.ts > a" }] },
+      results: { tests: [{ status: "passed", suite: "chrome > a.spec.ts > a", browser: "chromium" }] },
     }));
     for (const module of ["core", "home"]) {
       const folder = path.join(w.base, module, "automation/playwright-report");
@@ -1895,6 +1895,7 @@ describe("WorkflowScripts", () => {
       ["latest-rc", { version: "0.1.19-rc.10", kind: "rc", repository: "pntprv-maven-dev" }],
       [" 0.1.16 ", { version: "0.1.16", kind: "previous", repository: "pntprv-maven-release" }],
       ["0.1.19-rc.6", { version: "0.1.19-rc.6", kind: "rc", repository: "pntprv-maven-dev" }],
+      ["0.1.19-SNAPSHOT", { version: "0.1.19-SNAPSHOT", kind: "previous", repository: "pntprv-maven-dev" }],
     ]) {
       subtest(`version=${version}`, () => {
         fs.rmSync(w.output, { force: true });

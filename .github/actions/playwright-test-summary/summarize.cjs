@@ -112,7 +112,8 @@ function summarize(root, groupBy = "browser") {
       if (groupBy === "module") {
         const module = moduleName(root, file);
         if (module) {
-          const label = capitalize(browser);
+          // Module coverage compares labels with the Playwright JSON fallback, which only knows the project.
+          const label = capitalize(project || browser);
           trackModule(module, label);
           browser = `${module} - ${label}`;
         }
