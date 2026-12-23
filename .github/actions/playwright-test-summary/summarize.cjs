@@ -85,6 +85,14 @@ function summarize(root, groupBy = "browser") {
     if (!modules.has(module)) modules.set(module, new Set());
     modules.get(module).add(label);
   };
+  const add = (browser, key, flaky) => {
+    const groups = browser ? [totals, (browsers[browser] ??= count())] : [totals];
+    for (const counts of groups) {
+      counts.total++;
+      counts[key]++;
+      if (flaky && key === "passed") counts.flaky++;
+    }
+  };
   const { ctrf, playwright } = collect(root);
   const parsed = [];
 
@@ -112,38 +120,35 @@ function summarize(root, groupBy = "browser") {
       const key = ["pending", "skipped"].includes(status)
         ? "skipped"
         : status === "passed" ? "passed" : "failed";
-      for (const counts of [totals, (browsers[browser] ??= count())]) {
-        counts.total++;
-        counts[key]++;
-        if (flaky === true && key === "passed") counts.flaky++;
-      }
+      add(browser, key, flaky === true);
     }
     parsed.push(file);
   }
 
-  if (parsed.length === 0) {
-    const countSuite = (suite, module) => {
-      for (const spec of suite.specs || []) {
-        for (const test of spec.tests || []) {
-          if (test.projectName === "setup") continue;
-          if (module) trackModule(module, capitalize(test.projectName || "Tests"));
-          const key = test.status === "skipped"
-            ? "skipped"
-            : ["expected", "flaky"].includes(test.status) ? "passed" : "failed";
-          totals.total++;
-          totals[key]++;
-          if (test.status === "flaky") totals.flaky++;
-        }
+  // Playwright JSON is the fallback without CTRF reports, per module when grouping by module.
+  const ctrfParsed = parsed.length > 0;
+  const ctrfModules = new Set(parsed.map(file => moduleName(root, file)));
+  const countSuite = (suite, module) => {
+    for (const spec of suite.specs || []) {
+      for (const test of spec.tests || []) {
+        if (test.projectName === "setup") continue;
+        const label = capitalize(test.projectName || "Tests");
+        if (module) trackModule(module, label);
+        const key = test.status === "skipped"
+          ? "skipped"
+          : ["expected", "flaky"].includes(test.status) ? "passed" : "failed";
+        add(module ? `${module} - ${label}` : "", key, test.status === "flaky");
       }
-      for (const child of suite.suites || []) countSuite(child, module);
-    };
-    for (const file of playwright) {
-      const report = readJson(file);
-      if (!Array.isArray(report?.suites)) continue;
-      const module = groupBy === "module" ? moduleName(root, file) : "";
-      for (const suite of report.suites) countSuite(suite, module);
-      parsed.push(file);
     }
+    for (const child of suite.suites || []) countSuite(child, module);
+  };
+  for (const file of playwright) {
+    const module = groupBy === "module" ? moduleName(root, file) : "";
+    if (ctrfParsed && (!module || ctrfModules.has(module))) continue;
+    const report = readJson(file);
+    if (!Array.isArray(report?.suites)) continue;
+    for (const suite of report.suites) countSuite(suite, module);
+    parsed.push(file);
   }
 
   return { totals, browsers, modules, parsed, ctrfFound: ctrf.length > 0 && parsed.some(file => ctrf.includes(file)) };

@@ -27,8 +27,8 @@ else
 fi
 
 # Official results: scheduled current-Master runs of the latest released plugin version, and
-# standard on-demand service pack runs of that version. Scheduled plugin RCs also go to the
-# general channel but are never exported.
+# standard manual (workflow_dispatch) service pack runs of that version. Scheduled plugin RCs
+# also go to the general channel but are never exported. PR and merge runs are never official.
 eligible=false
 general=false
 if [[ "$trigger" == Scheduled ]]; then
@@ -38,7 +38,8 @@ if [[ "$trigger" == Scheduled ]]; then
   elif [[ "$PLATFORM_KIND" == master && "$PLUGIN_KIND" == rc ]]; then
     general=true
   fi
-elif [[ "$PLATFORM_KIND" == sp && "$PLUGIN_KIND" == released && "$CONFIGURATION" == standard ]]; then
+elif [[ "$EVENT_NAME" == workflow_dispatch && "$PLATFORM_KIND" == sp && "$PLUGIN_KIND" == released \
+  && "$CONFIGURATION" == standard ]]; then
   eligible=true
   general=true
 fi

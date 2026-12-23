@@ -1242,9 +1242,36 @@ describe("WorkflowScripts", () => {
     w.runScript("playwright-test-summary/summarize.cjs", {
       SEARCH_DIRECTORY: w.base, SUMMARY_GROUP_BY: "module", EXPECTED_MODULES: "core home",
     });
-    assert.equal(w.outputs().summary,
-      "Tests: 3 total, ✅ 3 passed, ❌ 0 failed, ⏭️ 0 skipped; Core - Firefox: ⚠️ missing report");
+    assert.equal(w.outputs().summary, [
+      "Core - Chrome: 1 total, ✅ 1 passed, ❌ 0 failed, ⏭️ 0 skipped",
+      "Home - Chrome: 1 total, ✅ 1 passed, ❌ 0 failed, ⏭️ 0 skipped",
+      "Home - Firefox: 1 total, ✅ 1 passed, ❌ 0 failed, ⏭️ 0 skipped",
+      "Core - Firefox: ⚠️ missing report",
+    ].join("; "));
     assert.equal(w.outputs().missing, "1");
+  });
+
+  test("test_summary_uses_playwright_json_for_modules_without_ctrf", () => {
+    const ctrfFolder = path.join(w.base, "core/automation/test-results");
+    fs.mkdirSync(ctrfFolder, { recursive: true });
+    fs.writeFileSync(path.join(ctrfFolder, "ctrf-report.json"), JSON.stringify({
+      results: { tests: [{ status: "passed", suite: "chrome > a.spec.ts > a" }] },
+    }));
+    for (const module of ["core", "home"]) {
+      const folder = path.join(w.base, module, "automation/playwright-report");
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, "results.json"), JSON.stringify({
+        suites: [{ specs: [{ tests: [{ projectName: "chrome", status: "flaky" }] }] }],
+      }));
+    }
+    w.runScript("playwright-test-summary/summarize.cjs", {
+      SEARCH_DIRECTORY: w.base, SUMMARY_GROUP_BY: "module", EXPECTED_MODULES: "core home",
+    });
+    assert.equal(w.outputs().summary, [
+      "Core - Chrome: 1 total, ✅ 1 passed, ❌ 0 failed, ⏭️ 0 skipped",
+      "Home - Chrome: 1 total, ✅ 1 passed, ❌ 0 failed, ⏭️ 0 skipped, 🔁 1 flaky",
+    ].join("; "));
+    assert.deepEqual(pick(w.outputs(), ["total", "flaky", "missing"]), { total: "2", flaky: "1", missing: "0" });
   });
 
   test("test_summary_lists_expected_modules_without_results", () => {
@@ -1918,6 +1945,8 @@ describe("WorkflowScripts", () => {
       ["workflow_dispatch", "previous", "released", "standard", ["milf_builds", "false", "On-Demand"]],
       ["workflow_dispatch", "sp", "previous", "standard", ["milf_builds", "false", "On-Demand"]],
       ["pull_request", "master", "released", "standard", ["milf_builds", "false", "On-Demand"]],
+      ["pull_request", "sp", "released", "standard", ["milf_builds", "false", "On-Demand"]],
+      ["push", "sp", "released", "standard", ["milf_builds", "false", "On-Demand"]],
     ]) {
       subtest(`${event}/${platform}/${plugin}/${configuration}`, () => {
         fs.rmSync(w.output, { force: true });

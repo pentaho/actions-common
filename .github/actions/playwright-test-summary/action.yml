@@ -11,9 +11,9 @@
 # ******************************************************************************
 name: Summarize Playwright test results
 description: >
-  Aggregate CTRF reports (ctrf-report.json) or, when none exist, Playwright JSON reporter files
-  found under playwright-report folders. Publish the CTRF report with historical comparisons and read
-  the version saved by global setup. Requires actions:read and contents:read.
+  Aggregate CTRF reports (ctrf-report.json) or, when none exist (per module with module grouping),
+  Playwright JSON reporter files found under playwright-report folders. Publish the CTRF report with
+  historical comparisons and read the version saved by global setup. Requires actions:read and contents:read.
 inputs:
   search_directory:
     description: Directory searched recursively for test reports (node_modules and .git are skipped)

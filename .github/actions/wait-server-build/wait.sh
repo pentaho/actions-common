@@ -53,12 +53,14 @@ fi
 ready=true
 deadline=$((SECONDS + WAIT_MINUTES * 60))
 until docker manifest inspect "$image" >/dev/null 2>&1; do
-  if (( SECONDS + INTERVAL_SECONDS > deadline )); then
+  remaining=$((deadline - SECONDS))
+  if (( remaining <= 0 )); then
     ready=false
     break
   fi
-  echo "Waiting ${INTERVAL_SECONDS}s for $image"
-  sleep "$INTERVAL_SECONDS"
+  delay=$(( remaining < INTERVAL_SECONDS ? remaining : INTERVAL_SECONDS ))
+  echo "Waiting ${delay}s for $image"
+  sleep "$delay"
 done
 
 if [[ "$ready" == true ]]; then
