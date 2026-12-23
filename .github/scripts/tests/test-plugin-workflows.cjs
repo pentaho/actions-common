@@ -44,6 +44,8 @@ function stubMain() {
     container: env.CONTAINER ?? null,
     dst: env.DST ?? null,
     src: env.SRC ?? null,
+    pt_trigger: env.PT_TRIGGER ?? null,
+    pt_variant: env.PT_TESTSET_VARIANT ?? null,
   }) + "\n");
   if ([tool, ...args.slice(0, 1)].join(" ") === env.FAIL_COMMAND) {
     const calls = fs.readFileSync(env.STUB_LOG, "utf8").trim().split("\n")
@@ -53,7 +55,13 @@ function stubMain() {
       process.exit(7);
     }
   }
-  if (tool === "curl") {
+  if (tool === "curl" && args.at(-1).endsWith("/maven-metadata.xml")) {
+    // STUB_METADATA maps a repository name to the versions its maven-metadata.xml lists.
+    const [, versions] = Object.entries(JSON.parse(env.STUB_METADATA || "{}"))
+      .find(([name]) => args.at(-1).includes(`/${name}/`)) ?? [];
+    if (!versions) process.exit(22);
+    console.log(`<metadata><versioning><versions>${versions.map(v => `<version>${v}</version>`).join("")}</versions></versioning></metadata>`);
+  } else if (tool === "curl") {
     const output = args.indexOf("-o");
     if (output !== -1) {
       fs.writeFileSync(args[output + 1], args.at(-1));
@@ -1181,6 +1189,72 @@ describe("WorkflowScripts", () => {
     assert.ok(text.includes("Unsupported summary grouping: suite"), text);
   });
 
+  test("test_summary_lists_missing_module_and_browser_reports", () => {
+    for (const [module, suite] of [
+      ["core", "chrome > a"],
+      ["core", "firefox > b"],
+      ["home", "chrome > c"],
+    ]) {
+      const folder = path.join(w.base, module, "automation/playwright-report");
+      fs.mkdirSync(folder, { recursive: true });
+      const file = path.join(folder, "ctrf-report.json");
+      const tests = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")).results.tests : [];
+      fs.writeFileSync(file, JSON.stringify({ results: { tests: [...tests, { status: "passed", suite }] } }));
+    }
+    w.runScript("playwright-test-summary/summarize.cjs", {
+      SEARCH_DIRECTORY: w.base, SUMMARY_FORMAT: "multiline", SUMMARY_GROUP_BY: "module",
+      EXPECTED_MODULES: "core, home browse-files",
+    });
+    const outputs = w.outputs();
+    assert.equal(outputs.missing, "2");
+    assert.deepEqual(outputs.summary.split("\n").slice(3), [
+      "Browse Files: ⚠️ missing report",
+      "Home - Firefox: ⚠️ missing report",
+    ]);
+    assert.ok(fs.readFileSync(w.summary, "utf8").includes("Browse Files: ⚠️ missing report"));
+    const text = w.runScript("playwright-test-summary/summarize.cjs", {
+      success: false, SEARCH_DIRECTORY: w.base, EXPECTED_MODULES: "core",
+    });
+    assert.ok(text.includes("Expected modules require module grouping"), text);
+  });
+
+  test("test_summary_counts_flaky_tests_only_when_present", () => {
+    w.report([
+      { status: "passed", suite: "chrome > a", flaky: true },
+      { status: "passed", suite: "chrome > b" },
+      { status: "failed", suite: "firefox > c", flaky: true },
+    ]);
+    w.runScript("playwright-test-summary/summarize.cjs", { SEARCH_DIRECTORY: w.base });
+    assert.equal(w.outputs().summary,
+      "chrome: 2 total, ✅ 2 passed, ❌ 0 failed, ⏭️ 0 skipped, 🔁 1 flaky; " +
+      "firefox: 1 total, ✅ 0 passed, ❌ 1 failed, ⏭️ 0 skipped");
+    assert.equal(w.outputs().flaky, "1");
+  });
+
+  test("test_summary_tracks_modules_of_playwright_json_fallback", () => {
+    for (const [module, projectName] of [["core", "chrome"], ["home", "chrome"], ["home", "firefox"]]) {
+      const folder = path.join(w.base, module, "automation/playwright-report", projectName);
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, "results.json"), JSON.stringify({
+        suites: [{ specs: [{ tests: [{ projectName, status: "expected" }] }] }],
+      }));
+    }
+    w.runScript("playwright-test-summary/summarize.cjs", {
+      SEARCH_DIRECTORY: w.base, SUMMARY_GROUP_BY: "module", EXPECTED_MODULES: "core home",
+    });
+    assert.equal(w.outputs().summary,
+      "Tests: 3 total, ✅ 3 passed, ❌ 0 failed, ⏭️ 0 skipped; Core - Firefox: ⚠️ missing report");
+    assert.equal(w.outputs().missing, "1");
+  });
+
+  test("test_summary_lists_expected_modules_without_results", () => {
+    w.runScript("playwright-test-summary/summarize.cjs", {
+      SEARCH_DIRECTORY: w.base, SUMMARY_GROUP_BY: "module", EXPECTED_MODULES: "core",
+    });
+    assert.equal(w.outputs().summary, "Tests: no results found; Core: ⚠️ missing report");
+    assert.equal(w.outputs().missing, "1");
+  });
+
   test("test_report_template_defaults_and_override", () => {
     w.report([]);
     const env = { SEARCH_DIRECTORY: w.base, GITHUB_ACTION_PATH: path.join(ACTIONS, "playwright-test-summary") };
@@ -1616,9 +1690,9 @@ describe("WorkflowScripts", () => {
     assert.equal(payload.attachments[0].title, "Pentaho Plugin Integration Tests");
     assert.deepEqual(payload.attachments[0].fields.map(field => field.value), [
       "Event: <https://github.com/owner/repo/actions/runs/123|schedule>",
-      "Status: failure",
+      "Status: Failed",
       "Branch: master",
-      "Version: 11.0",
+      "Platform version and build: 11.0",
       "Server: pdia-master (sample), Project: chrome",
       "chrome: 2 passed, 1 failed",
       "Practitest: <https://practitest.example/sets|Test Sets & Runs>",
@@ -1646,7 +1720,7 @@ describe("WorkflowScripts", () => {
       GITHUB_ACTOR: "tester",
     });
     const values = JSON.parse(w.outputs().json).attachments[0].fields.map(field => field.value);
-    assertIn("Version: 11.0.0.0-1 | Plugin version: 0.1.16", values);
+    assertIn("Platform version and build: 11.0.0.0-1 | Plugin version: 0.1.16", values);
   });
 
   test("test_shared_notification_preserves_integration_skipped_status", () => {
@@ -1697,8 +1771,267 @@ describe("WorkflowScripts", () => {
     assert.equal(w.outputs().title, "Scheduler PAS Integration Tests");
     assert.equal(payload.attachments[0].title, "Scheduler PAS Integration Tests");
     const fields = payload.attachments[0].fields.map(field => field.value);
-    assert.ok(fields.includes("Status: failure ❌"));
+    assert.ok(fields.includes("Status: Failed ❌"));
     assert.ok(fields.includes(summary));
+  });
+
+  test("test_practitest_passes_trigger_and_variant_only_when_set", () => {
+    fs.writeFileSync(path.join(w.base, ".env"), "PT_PROJECT_ID=123\n");
+    const env = { MANUAL_API_TOKEN: "test-token", MANUAL_BUILD_NUMBER: "11.1.0.0-12" };
+    w.runScript("practitest-publish/publish.sh", { ...env, PT_TRIGGER: "Scheduled", PT_TESTSET_VARIANT: "sample" });
+    assert.deepEqual(pick(w.commands("npm").at(-1), ["pt_trigger", "pt_variant"]),
+      { pt_trigger: "Scheduled", pt_variant: "sample" });
+    w.runScript("practitest-publish/publish.sh", { ...env, PT_TRIGGER: "", PT_TESTSET_VARIANT: "" });
+    assert.deepEqual(pick(w.commands("npm").at(-1), ["pt_trigger", "pt_variant"]),
+      { pt_trigger: null, pt_variant: null });
+  });
+
+  test("test_integration_notification_marks_release_candidate_and_variant", () => {
+    const env = {
+      FORMAT: "integration_tests",
+      SETUP_RESULT: "success",
+      TESTS_RESULT: "success",
+      SLACK_CHANNEL: "ci",
+      NOTIFICATION_TITLE: "Pentaho App Shell Integration Tests",
+      TESTS_SUMMARY: "Core - Chrome: 1 total\nHome: ⚠️ missing report",
+      SERVER_VERSION: "11.1.0.0-123",
+      PLUGIN_VERSION: "0.1.19-rc.6",
+      SERVER_BUILD_NAME: "pdia-master",
+      SERVER_CONTEXT: "sample",
+      PLAYWRIGHT_PROJECT: "chrome",
+      BRANCH: "main",
+      EVENT_NAME: "schedule",
+      GITHUB_SERVER_URL: "https://github.com",
+      GITHUB_REPOSITORY: "owner/repo",
+      GITHUB_RUN_ID: "123",
+      GITHUB_ACTOR: "tester",
+    };
+    w.runScript("notify-slack/payload.sh", { ...env, RELEASE_CANDIDATE: "true", TEST_VARIANT: "Webapp: sample" });
+    const payload = JSON.parse(w.outputs().json);
+    assert.equal(w.outputs().title, "Pentaho App Shell Integration Tests (RC)");
+    assert.equal(payload.attachments[0].title, "Pentaho App Shell Integration Tests (RC)");
+    assert.deepEqual(payload.attachments[0].fields.map(field => field.value).slice(3, 8), [
+      "Platform version and build: 11.1.0.0-123 | Plugin version: 0.1.19-rc.6",
+      "Server: pdia-master (sample), Project: chrome",
+      "Type: Release Candidate",
+      "Webapp: sample",
+      "Core - Chrome: 1 total\nHome: ⚠️ missing report",
+    ]);
+    fs.rmSync(w.output);
+    w.runScript("notify-slack/payload.sh", { ...env, RELEASE_CANDIDATE: "false", TEST_VARIANT: "" });
+    const fields = JSON.parse(w.outputs().json).attachments[0].fields.map(field => field.value);
+    assert.equal(w.outputs().title, "Pentaho App Shell Integration Tests");
+    assert.ok(!fields.some(value => value.startsWith("Type:") || value.startsWith("Webapp:")));
+  });
+
+  test("test_integration_notification_links_run_and_fails_missing_reports", () => {
+    const env = {
+      FORMAT: "integration_tests",
+      SETUP_RESULT: "success",
+      TESTS_RESULT: "success",
+      SLACK_CHANNEL: "ci",
+      SERVER_BUILD_NAME: "pdia-master",
+      SERVER_CONTEXT: "pentaho",
+      PLAYWRIGHT_PROJECT: "all",
+      BRANCH: "main",
+      EVENT_NAME: "schedule",
+      GITHUB_SERVER_URL: "https://github.com",
+      GITHUB_REPOSITORY: "owner/repo",
+      GITHUB_RUN_ID: "123",
+      GITHUB_ACTOR: "tester",
+    };
+    w.runScript("notify-slack/payload.sh", { ...env, MISSING_REPORTS: "0" });
+    let payload = JSON.parse(w.outputs().json);
+    assert.equal(payload.status, "success");
+    assert.equal(payload.attachments[0].title_link, "https://github.com/owner/repo/actions/runs/123");
+    assertIn("Status: Passed", payload.attachments[0].fields.map(field => field.value));
+    fs.rmSync(w.output);
+    w.runScript("notify-slack/payload.sh", { ...env, MISSING_REPORTS: "2" });
+    payload = JSON.parse(w.outputs().json);
+    assert.equal(payload.status, "failure");
+    assertIn("Status: Failed", payload.attachments[0].fields.map(field => field.value));
+  });
+
+  test("test_resolve_plugin_version_selectors", () => {
+    const env = {
+      ARTIFACT: "com/pentaho/plugin-assembly",
+      ARTIFACTORY_URL: "https://artifactory.example/artifactory/",
+      ACCESS_TOKEN: "token",
+      STUB_METADATA: JSON.stringify({
+        "pntprv-maven-release": ["0.1.9", "0.1.16", "0.1.18"],
+        "pntprv-maven-dev": ["0.1.18-rc.3", "0.1.19-rc.9", "0.1.19-rc.10", "0.1.19-SNAPSHOT"],
+      }),
+    };
+    for (const [version, expected] of [
+      ["", { version: "0.1.18", kind: "released", repository: "pntprv-maven-release" }],
+      ["latest-release", { version: "0.1.18", kind: "released", repository: "pntprv-maven-release" }],
+      ["latest-rc", { version: "0.1.19-rc.10", kind: "rc", repository: "pntprv-maven-dev" }],
+      [" 0.1.16 ", { version: "0.1.16", kind: "previous", repository: "pntprv-maven-release" }],
+      ["0.1.19-rc.6", { version: "0.1.19-rc.6", kind: "rc", repository: "pntprv-maven-dev" }],
+    ]) {
+      subtest(`version=${version}`, () => {
+        fs.rmSync(w.output, { force: true });
+        w.runScript("resolve-plugin-version/resolve.sh", { ...env, VERSION: version });
+        assert.deepEqual(pick(w.outputs(), ["version", "kind", "repository", "latest_released"]),
+          { ...expected, latest_released: "0.1.18" });
+      });
+    }
+    const url = w.commands("curl").at(-1).args.at(-1);
+    assert.equal(url, "https://artifactory.example/artifactory/pntprv-maven-release/com/pentaho/plugin-assembly/maven-metadata.xml");
+    const invalid = w.runScript("resolve-plugin-version/resolve.sh", { ...env, success: false, VERSION: "1.0;rm" });
+    assert.ok(invalid.includes("Invalid plugin version"), invalid);
+  });
+
+  test("test_resolve_plugin_version_requires_a_newer_release_candidate", () => {
+    const env = {
+      ARTIFACT: "com/pentaho/plugin-assembly",
+      ARTIFACTORY_URL: "https://artifactory.example/artifactory",
+      ACCESS_TOKEN: "token",
+      VERSION: "latest-rc",
+    };
+    for (const dev of [[], ["0.1.18-rc.3", "0.1.17-rc.1"]]) {
+      subtest(`dev=${dev}`, () => {
+        const text = w.runScript("resolve-plugin-version/resolve.sh", {
+          ...env,
+          success: false,
+          STUB_METADATA: JSON.stringify({ "pntprv-maven-release": ["0.1.18"], "pntprv-maven-dev": dev }),
+        });
+        assert.ok(text.includes("No com/pentaho/plugin-assembly release candidate newer than 0.1.18"), text);
+      });
+    }
+    const missing = w.runScript("resolve-plugin-version/resolve.sh", {
+      ...env, success: false, VERSION: "", STUB_METADATA: "{}",
+    });
+    assert.ok(missing.includes("Unable to read the com/pentaho/plugin-assembly versions"), missing);
+  });
+
+  test("test_reporting_policy_routes_slack_and_practitest", () => {
+    const base = { SEND_SLACK: "true", EXPORT_PRACTITEST: "true", PLUGIN_CHANNEL: "milf_builds" };
+    for (const [event, platform, plugin, configuration, expected] of [
+      ["schedule", "master", "released", "standard", ["pentaho-qa-automation", "true", "Scheduled"]],
+      ["schedule", "master", "released", "alternative", ["pentaho-qa-automation", "true", "Scheduled"]],
+      ["schedule", "master", "rc", "standard", ["pentaho-qa-automation", "false", "Scheduled"]],
+      ["workflow_dispatch", "sp", "released", "standard", ["pentaho-qa-automation", "true", "On-Demand"]],
+      ["workflow_dispatch", "sp", "released", "alternative", ["milf_builds", "false", "On-Demand"]],
+      ["workflow_dispatch", "master", "released", "standard", ["milf_builds", "false", "On-Demand"]],
+      ["workflow_dispatch", "sp", "rc", "standard", ["milf_builds", "false", "On-Demand"]],
+      ["workflow_dispatch", "previous", "released", "standard", ["milf_builds", "false", "On-Demand"]],
+      ["workflow_dispatch", "sp", "previous", "standard", ["milf_builds", "false", "On-Demand"]],
+      ["pull_request", "master", "released", "standard", ["milf_builds", "false", "On-Demand"]],
+    ]) {
+      subtest(`${event}/${platform}/${plugin}/${configuration}`, () => {
+        fs.rmSync(w.output, { force: true });
+        w.runScript("resolve-reporting-policy/policy.sh", {
+          ...base, EVENT_NAME: event, PLATFORM_KIND: platform, PLUGIN_KIND: plugin, CONFIGURATION: configuration,
+        });
+        const outputs = w.outputs();
+        assert.deepEqual([outputs.slack_channel, outputs.practitest, outputs.trigger], expected);
+      });
+    }
+    assert.ok(fs.readFileSync(w.summary, "utf8").includes("## Reporting decision"));
+  });
+
+  test("test_reporting_policy_honors_disabled_switches_and_validates", () => {
+    const env = { EVENT_NAME: "schedule", PLATFORM_KIND: "master", PLUGIN_KIND: "released", PLUGIN_CHANNEL: "milf_builds" };
+    const text = w.runScript("resolve-reporting-policy/policy.sh", { ...env, SEND_SLACK: "false", EXPORT_PRACTITEST: "false" });
+    assert.deepEqual(pick(w.outputs(), ["slack_channel", "practitest"]), { slack_channel: "", practitest: "false" });
+    assert.ok(text.includes("Effective: Slack=disabled by input, Practitest=disabled by input"), text);
+    fs.rmSync(w.output);
+    const blocked = w.runScript("resolve-reporting-policy/policy.sh", { ...env, PLUGIN_KIND: "rc" });
+    assert.ok(blocked.includes("::notice::Practitest export blocked"), blocked);
+    for (const invalid of [{ PLATFORM_KIND: "dev" }, { PLUGIN_KIND: "" }, { CONFIGURATION: "x" }, { SEND_SLACK: "yes" }]) {
+      w.runScript("resolve-reporting-policy/policy.sh", { ...env, ...invalid, success: false });
+    }
+  });
+
+  test("test_wait_server_build_pins_the_latest_build_image", () => {
+    const env = {
+      IMAGE: "registry.example/docker/app/pdia-master/pentaho",
+      BUILD_NAME: "pdia-master",
+      ARTIFACTORY_URL: "https://registry.example/artifactory",
+      ARTIFACTORY_USER: "user",
+      ARTIFACTORY_PASSWORD: "password",
+      REGISTRY_USERNAME: "user",
+      REGISTRY_PASSWORD: "password",
+      STUB_RESOLVED_VERSION: "11.1.0.0-123",
+      INTERVAL_SECONDS: "1",
+    };
+    const text = w.runScript("wait-server-build/wait.sh", { ...env, FAIL_COMMAND: "docker manifest", FAIL_ON_CALL: "2" });
+    assert.ok(text.includes("Waiting 1s for registry.example/docker/app/pdia-master/pentaho:11.1.0.0-123"), text);
+    assert.deepEqual(w.outputs(), { ready: "true", image: `${env.IMAGE}:11.1.0.0-123`, build: "11.1.0.0-123" });
+    const docker = w.commands("docker").map(call => call.args);
+    assert.deepEqual(docker[0], ["login", "registry.example", "--username", "user", "--password-stdin"]);
+    assert.deepEqual(docker.slice(1), Array(2).fill(["manifest", "inspect", `${env.IMAGE}:11.1.0.0-123`]));
+  });
+
+  test("test_wait_server_build_fails_when_the_image_is_not_ready", () => {
+    const env = {
+      IMAGE: "registry.example/docker/app/pdia-master/pentaho",
+      BUILD_NAME: "pdia-master",
+      ARTIFACTORY_URL: "https://registry.example/artifactory",
+      STUB_RESOLVED_VERSION: "11.1.0.0-123",
+      WAIT_MINUTES: "0",
+      success: false,
+    };
+    const text = w.runScript("wait-server-build/wait.sh", { ...env, FAIL_COMMAND: "docker manifest" });
+    assert.ok(text.includes("The pdia-master build 11.1.0.0-123 is not ready"), text);
+    assert.ok(!fs.existsSync(w.output) || !w.outputs().image);
+    for (const invalid of [
+      { STUB_RESOLVED_VERSION: "" },
+      { IMAGE: `${env.IMAGE}:latest` },
+      { INTERVAL_SECONDS: "0" },
+      { BUILD_NAME: "a b" },
+    ]) {
+      w.runScript("wait-server-build/wait.sh", { ...env, ...invalid });
+    }
+  });
+
+  test("test_wait_server_build_checks_a_given_build_without_failing", () => {
+    const env = {
+      IMAGE: "registry.example/docker/app/pdia-master/sample",
+      BUILD_NAME: "pdia-master",
+      BUILD: " 11.1.0.0-99 ",
+      WAIT_MINUTES: "0",
+      FAIL_WHEN_MISSING: "false",
+    };
+    const text = w.runScript("wait-server-build/wait.sh", { ...env, FAIL_COMMAND: "docker manifest" });
+    assert.ok(text.includes("::notice::Server image not published yet"), text);
+    assert.deepEqual(w.outputs(), { ready: "false", image: `${env.IMAGE}:11.1.0.0-99`, build: "11.1.0.0-99" });
+    assert.equal(w.commands("curl").length, 0);
+    fs.rmSync(w.output);
+    w.runScript("wait-server-build/wait.sh", env);
+    assert.equal(w.outputs().ready, "true");
+    w.runScript("wait-server-build/wait.sh", { ...env, FAIL_WHEN_MISSING: "no", success: false });
+  });
+
+  test("test_plan_plugin_validation_applies_schedules_and_on_demand_inputs", () => {
+    const schedules = "30 5 * * 3 | configuration=sample\n30 5 * * 6 | plugin_version=latest-rc\n";
+    const keys = ["platform_version", "platform_build", "platform_kind", "configuration", "variant",
+      "test_configuration", "plugin_version", "send_slack", "export_practitest"];
+    for (const [name, env, expected] of [
+      ["scheduled standard", { EVENT_NAME: "schedule", SCHEDULE: "30 5 * * 1,4", PLATFORM_VERSION: "pdia-11.0", SEND_SLACK: "false" },
+        ["pdia-master", "", "master", "standard", "", "all", "latest-release", "true", "true"]],
+      ["scheduled alternative", { EVENT_NAME: "schedule", SCHEDULE: "30 5 * * 3" },
+        ["pdia-master", "", "master", "alternative", "sample", "chrome", "latest-release", "true", "true"]],
+      ["scheduled rc", { EVENT_NAME: "schedule", SCHEDULE: "30 5 * * 6" },
+        ["pdia-master", "", "master", "standard", "", "all", "latest-rc", "true", "true"]],
+      ["on-demand service pack", { EVENT_NAME: "workflow_dispatch", PLATFORM_VERSION: "pdia-11.0", TEST_CONFIGURATION: "firefox", EXPORT_PRACTITEST: "false" },
+        ["pdia-11.0", "", "sp", "standard", "", "firefox", "latest-release", "true", "false"]],
+      ["on-demand specific build", { EVENT_NAME: "workflow_dispatch", PLATFORM_BUILD: " 11.1.0.0-9 ", CONFIGURATION: "sample", TEST_CONFIGURATION: "all", PLUGIN_VERSION: "latest-build" },
+        ["pdia-master", "11.1.0.0-9", "previous", "alternative", "sample", "chrome", "latest-build", "true", "true"]],
+    ]) {
+      subtest(name, () => {
+        fs.rmSync(w.output, { force: true });
+        w.runScript("plan-plugin-validation/plan.sh", {
+          SCHEDULES: schedules, ALTERNATIVE_TEST_CONFIGURATION: "chrome", ...env,
+        });
+        assert.deepEqual(keys.map(key => w.outputs()[key]), expected);
+      });
+    }
+    const invalid = { EVENT_NAME: "schedule", SCHEDULE: "0 1 * * *", success: false };
+    const text = w.runScript("plan-plugin-validation/plan.sh", { ...invalid, SCHEDULES: "0 1 * * * | browser=chrome" });
+    assert.ok(text.includes("Unsupported schedule setting 'browser=chrome'"), text);
+    w.runScript("plan-plugin-validation/plan.sh", { EVENT_NAME: "workflow_dispatch", PLATFORM_BUILD: "a;b", success: false });
   });
 
   test("test_actions_use_container_safe_action_path", async t => {

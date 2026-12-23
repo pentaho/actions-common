@@ -1,0 +1,71 @@
+# ******************************************************************************
+#
+# Pentaho
+#
+# Copyright (C) 2026 by Pentaho Canada Inc. : http://www.pentaho.com
+#
+# Use of this software is governed by the Business Source License included
+# in the LICENSE.TXT file.
+#
+# Change Date: 2030-06-15
+# ******************************************************************************
+name: Resolve reporting policy
+description: >
+  Apply the plugin automation reporting rules: decide the Slack channel and whether the results
+  may be exported to Practitest from the trigger, platform, plugin version and configuration,
+  honoring the requested Slack and Practitest options. Logs and summarizes the decision.
+inputs:
+  event_name:
+    description: Triggering event (github.event_name). Schedule runs are Scheduled, every other event On-Demand
+    required: true
+  platform_kind:
+    description: "master (current Master, latest build), sp (selected service pack, latest build) or previous (older platform version or specific build)"
+    required: true
+  plugin_kind:
+    description: "released (latest released plugin version), rc (plugin release candidate) or previous (older release)"
+    required: true
+  configuration:
+    description: "standard or alternative (alternative DB, webapp or other variant)"
+    required: false
+    default: standard
+  send_slack:
+    description: Requested Slack notification (true or false)
+    required: false
+    default: "true"
+  export_practitest:
+    description: Requested Practitest export (true or false). Blocked when the run is not eligible
+    required: false
+    default: "true"
+  general_channel:
+    description: General automation Slack channel
+    required: false
+    default: pentaho-qa-automation
+  plugin_channel:
+    description: Plugin-specific Slack channel
+    required: true
+outputs:
+  slack_channel:
+    description: Slack channel to notify. Empty when no notification is sent
+    value: ${{ steps.policy.outputs.slack_channel }}
+  practitest:
+    description: "true when the results are exported to Practitest"
+    value: ${{ steps.policy.outputs.practitest }}
+  trigger:
+    description: "Scheduled or On-Demand (Practitest Trigger field)"
+    value: ${{ steps.policy.outputs.trigger }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve reporting policy
+      id: policy
+      shell: bash
+      env:
+        EVENT_NAME: ${{ inputs.event_name }}
+        PLATFORM_KIND: ${{ inputs.platform_kind }}
+        PLUGIN_KIND: ${{ inputs.plugin_kind }}
+        CONFIGURATION: ${{ inputs.configuration }}
+        SEND_SLACK: ${{ inputs.send_slack }}
+        EXPORT_PRACTITEST: ${{ inputs.export_practitest }}
+        GENERAL_CHANNEL: ${{ inputs.general_channel }}
+        PLUGIN_CHANNEL: ${{ inputs.plugin_channel }}
+      run: bash "$GITHUB_ACTION_PATH/policy.sh"

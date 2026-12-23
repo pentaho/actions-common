@@ -1,0 +1,89 @@
+# ******************************************************************************
+#
+# Pentaho
+#
+# Copyright (C) 2026 by Pentaho Canada Inc. : http://www.pentaho.com
+#
+# Use of this software is governed by the Business Source License included
+# in the LICENSE.TXT file.
+#
+# Change Date: 2030-06-15
+# ******************************************************************************
+name: Wait for the latest Pentaho Server build image
+description: >
+  Verify build readiness before testing: find the latest Artifactory build of the platform (or use
+  the given build), wait until the Pentaho Server image tagged with that build exists, and return
+  the image pinned to it. Fails when the image is not published in time, instead of testing an
+  older build, unless fail_when_missing is false.
+inputs:
+  image:
+    description: Pentaho Server image repository without tag (e.g. <host>/docker/pentaho-app-shell/pdia-master/pentaho)
+    required: true
+  build_name:
+    description: Artifactory build name of the platform (e.g. pdia-master)
+    required: true
+  build:
+    description: Specific platform build (e.g. 11.1.0.0-123). Empty queries the latest build_name build
+    required: false
+    default: ""
+  artifactory_url:
+    description: Artifactory base URL (https://<host>/artifactory). Required without build
+    required: false
+    default: ""
+  artifactory_user:
+    description: Artifactory user for the build query
+    required: false
+    default: ""
+  artifactory_password:
+    description: Artifactory password or token for the build query
+    required: false
+    default: ""
+  registry_username:
+    description: Username for the image registry
+    required: false
+    default: ""
+  registry_password:
+    description: Password for the image registry
+    required: false
+    default: ""
+  wait_minutes:
+    description: Minutes to wait for the image of the latest build. 0 checks once
+    required: false
+    default: "60"
+  interval_seconds:
+    description: Seconds between image checks
+    required: false
+    default: "300"
+  fail_when_missing:
+    description: "false reports a missing image through the ready output instead of failing (e.g. to build it on demand)"
+    required: false
+    default: "true"
+outputs:
+  ready:
+    description: "true when the image exists"
+    value: ${{ steps.wait.outputs.ready }}
+  image:
+    description: Pentaho Server image pinned to the latest build tag
+    value: ${{ steps.wait.outputs.image }}
+  build:
+    description: Platform build checked (the given or latest build, e.g. 11.1.0.0-123)
+    value: ${{ steps.wait.outputs.build }}
+runs:
+  using: composite
+  steps:
+    - name: Wait for the latest server build image
+      id: wait
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        BUILD_NAME: ${{ inputs.build_name }}
+        BUILD: ${{ inputs.build }}
+        ARTIFACTORY_URL: ${{ inputs.artifactory_url }}
+        ARTIFACTORY_USER: ${{ inputs.artifactory_user }}
+        ARTIFACTORY_PASSWORD: ${{ inputs.artifactory_password }}
+        REGISTRY_USERNAME: ${{ inputs.registry_username }}
+        REGISTRY_PASSWORD: ${{ inputs.registry_password }}
+        WAIT_MINUTES: ${{ inputs.wait_minutes }}
+        INTERVAL_SECONDS: ${{ inputs.interval_seconds }}
+        FAIL_WHEN_MISSING: ${{ inputs.fail_when_missing }}
+      run: bash "$GITHUB_ACTION_PATH/wait.sh"

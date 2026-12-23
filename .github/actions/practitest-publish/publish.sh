@@ -7,6 +7,9 @@ if [[ -z "${MANUAL_API_TOKEN:-}" || -z "${MANUAL_BUILD_NUMBER:-}" ]]; then
 fi
 [[ -n "${MANUAL_BUILD_PLUGIN:-}" ]] || unset MANUAL_BUILD_PLUGIN
 [[ -n "${PT_USERNAME:-}" ]] || unset PT_USERNAME
+# Empty overrides would hide the env file values.
+[[ -n "${PT_TRIGGER:-}" ]] || unset PT_TRIGGER
+[[ -n "${PT_TESTSET_VARIANT:-}" ]] || unset PT_TESTSET_VARIANT
 # The uploader groups by browser when PLAYWRIGHT_PROJECT is unset.
 unset PLAYWRIGHT_PROJECT
 

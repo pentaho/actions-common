@@ -43,6 +43,12 @@ inputs:
   summary_group_by:
     description: "browser or module; module prefixes each browser line with the report's first folder below search_directory (e.g. Browse Files - Chrome)"
     default: browser
+  expected_modules:
+    description: >
+      Optional space or comma separated module folders (e.g. core home settings) expected to report with
+      summary_group_by module. Modules without reports and modules missing a browser that another module
+      reported are listed as missing reports
+    default: ""
   verbose:
     description: Print parsed report paths
     default: "false"
@@ -62,9 +68,15 @@ outputs:
   skipped:
     description: Number of skipped tests
     value: ${{ steps.summarize.outputs.skipped }}
+  flaky:
+    description: Number of passed tests that needed retries (flaky). Also shown in the summary when nonzero
+    value: ${{ steps.summarize.outputs.flaky }}
   found:
     description: "true when at least one report was parsed"
     value: ${{ steps.summarize.outputs.found }}
+  missing:
+    description: Number of missing module or module/browser reports (see expected_modules)
+    value: ${{ steps.summarize.outputs.missing }}
   server_version:
     description: Tested platform version read from the global setup JSON file
     value: ${{ steps.summarize.outputs.server_version }}
@@ -79,6 +91,7 @@ runs:
         REPORT_GUIDE_PATH: ${{ inputs.guide_path }}
         SUMMARY_FORMAT: ${{ inputs.summary_format }}
         SUMMARY_GROUP_BY: ${{ inputs.summary_group_by }}
+        EXPECTED_MODULES: ${{ inputs.expected_modules }}
         GUIDE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         GUIDE_REF: ${{ github.head_ref || github.ref_name }}
         VERBOSE: ${{ inputs.verbose }}
