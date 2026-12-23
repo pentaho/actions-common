@@ -53,6 +53,21 @@ on:
         required: false
         default: pdia-master
         description: "Pentaho Server image build name"
+      server_build:
+        type: string
+        required: false
+        default: ""
+        description: "Specific platform build (e.g. 11.1.0.0-123) used as the server image tag. The image must have been published for that build. Empty uses the latest image"
+      require_latest_server_build:
+        type: boolean
+        required: false
+        default: false
+        description: "Verify build readiness: wait until the image of the latest server_build_name Artifactory build exists and test that build. Fails instead of testing an older build. Ignored when server_build is set"
+      server_build_wait_minutes:
+        type: number
+        required: false
+        default: 60
+        description: "Minutes to wait for the latest build image with require_latest_server_build (at most 70)"
       server_context:
         type: string
         required: false
@@ -151,6 +166,16 @@ on:
         required: false
         default: ""
         description: "Playwright results folder (playwright-report), relative to practitest_working_directory; passed as PT_RESULTS_DIR. Empty keeps the uploader default"
+      practitest_trigger:
+        type: string
+        required: false
+        default: ""
+        description: "Practitest Trigger custom field value of new Test Sets (PT_TRIGGER, e.g. Scheduled or On-Demand). Empty keeps the env file value"
+      practitest_variant:
+        type: string
+        required: false
+        default: ""
+        description: "Test Set name variant replacing the browser (PT_TESTSET_VARIANT, e.g. sample). Empty keeps the env file value"
       server_version_file:
         type: string
         required: false
@@ -191,6 +216,11 @@ on:
         required: false
         default: browser
         description: "browser or module; module prefixes each browser line with the report's first folder below working_directory (e.g. Browse Files - Chrome)"
+      expected_modules:
+        type: string
+        required: false
+        default: ""
+        description: "Space- or comma-separated module folders expected to report with summary_group_by module. Missing module or module/browser reports are listed in the summary"
       analyze_failures:
         type: boolean
         required: false
@@ -216,6 +246,16 @@ on:
         required: false
         default: false
         description: "Include status icons in the integration-test Slack notification"
+      slack_variant:
+        type: string
+        required: false
+        default: ""
+        description: "Variant line shown as given in the Slack notification (e.g. 'Webapp: sample'). Empty omits it"
+      slack_release_candidate:
+        type: boolean
+        required: false
+        default: false
+        description: "Mark the Slack notification as a plugin release candidate run: (RC) title and Type: Release Candidate"
       verbose:
         type: boolean
         required: false
@@ -237,12 +277,21 @@ on:
       tests_skipped:
         description: "Number of skipped tests"
         value: ${{ jobs.tests.outputs.tests_skipped }}
+      tests_flaky:
+        description: "Number of passed tests that needed retries"
+        value: ${{ jobs.tests.outputs.tests_flaky }}
+      tests_missing:
+        description: "Number of missing module or module/browser reports (see expected_modules)"
+        value: ${{ jobs.tests.outputs.tests_missing }}
       server_version:
         description: "Pentaho Server version saved by test global setup"
         value: ${{ jobs.tests.outputs.server_version }}
       plugins_version:
         description: "Downloaded plugins_artifacts version, when plugins_artifacts is set"
         value: ${{ jobs.setup.outputs.plugins_version }}
+      server_build:
+        description: "Platform build tested: server_build, or the latest build verified by require_latest_server_build"
+        value: ${{ jobs.setup.outputs.server_build }}
       practitest_url:
         description: "Practitest Test Sets & Runs URL, when published"
         value: ${{ jobs.tests.outputs.practitest_url }}
@@ -260,7 +309,8 @@ jobs:
   setup:
     name: Setup integration test environment
     runs-on: [k8s, orl-lab]
-    timeout-minutes: 15
+    # Waiting for the latest build image may take up to server_build_wait_minutes.
+    timeout-minutes: ${{ inputs.require_latest_server_build && inputs.server_build == '' && 90 || 15 }}
 
     container:
       image: ${{ inputs.container_image || vars.PDIA_AC_CONTAINER_IMAGE }}
@@ -277,6 +327,7 @@ jobs:
       mounts: ${{ steps.fixtures.outputs.mounts }}
       server_image: ${{ steps.fixtures.outputs.server_image }}
       plugins_version: ${{ steps.plugins.outputs.version }}
+      server_build: ${{ steps.server-build.outputs.build || inputs.server_build }}
 
     steps:
       - name: Empty volume
@@ -306,13 +357,30 @@ jobs:
           access_token: ${{ secrets.JF_ACCESS_TOKEN }}
           verbose: ${{ inputs.verbose }}
 
+      - name: Wait for the latest server build image
+        id: server-build
+        if: ${{ inputs.require_latest_server_build && inputs.server_build == '' }}
+        uses: pentaho/actions-common/.github/actions/wait-server-build@stable
+        with:
+          image: ${{ inputs.server_image || format('{0}/docker/pentaho-app-shell/{1}/{2}', vars.ARTIFACTORY_HOST, inputs.server_build_name, inputs.server_context) }}
+          build_name: ${{ inputs.server_build_name }}
+          artifactory_url: https://${{ vars.ARTIFACTORY_HOST }}/artifactory
+          artifactory_user: ${{ secrets.PENTAHO_CICD_ONE_USER }}
+          artifactory_password: ${{ secrets.PENTAHO_CICD_ONE_KEY }}
+          registry_username: ${{ secrets.PENTAHO_CICD_ONE_USER }}
+          registry_password: ${{ secrets.PENTAHO_CICD_ONE_KEY }}
+          wait_minutes: ${{ inputs.server_build_wait_minutes }}
+
       - name: Stage Pentaho Server fixtures
         id: fixtures
         uses: pentaho/actions-common/.github/actions/pentaho-server-fixtures@stable
         with:
           volume_dir: /volume
           host_volume_path: ${{ env.VOLUME_PATH }}
-          server_image: ${{ inputs.server_image || format('{0}/docker/pentaho-app-shell/{1}/{2}', vars.ARTIFACTORY_HOST, inputs.server_build_name, inputs.server_context) }}
+          server_image: >-
+            ${{ steps.server-build.outputs.image || format(inputs.server_build != '' && '{0}:{1}' || '{0}',
+                inputs.server_image || format('{0}/docker/pentaho-app-shell/{1}/{2}', vars.ARTIFACTORY_HOST, inputs.server_build_name, inputs.server_context),
+                inputs.server_build) }}
           registry_username: ${{ secrets.PENTAHO_CICD_ONE_USER }}
           registry_password: ${{ secrets.PENTAHO_CICD_ONE_KEY }}
           required_plugins: ${{ inputs.required_plugins }}
@@ -377,6 +445,8 @@ jobs:
       tests_passed: ${{ steps.summary.outputs.passed }}
       tests_failed: ${{ steps.summary.outputs.failed }}
       tests_skipped: ${{ steps.summary.outputs.skipped }}
+      tests_flaky: ${{ steps.summary.outputs.flaky }}
+      tests_missing: ${{ steps.summary.outputs.missing }}
       server_version: ${{ steps.summary.outputs.server_version }}
       practitest_url: ${{ steps.practitest.outputs.sets_url }}
       failure_analysis_input: ${{ steps.failure-output.outputs.archive != '' }}
@@ -441,6 +511,7 @@ jobs:
           guide_path: ${{ inputs.report_guide_path }}
           summary_format: ${{ inputs.summary_format }}
           summary_group_by: ${{ inputs.summary_group_by }}
+          expected_modules: ${{ inputs.expected_modules }}
           verbose: ${{ inputs.verbose }}
 
       # The Copilot analysis runs in the analyze-failures job, away from this job's services and secrets.
@@ -514,6 +585,8 @@ jobs:
           script: ${{ inputs.practitest_script }}
           env_file: ${{ inputs.practitest_env_file }}
           results_dir: ${{ inputs.practitest_results_dir }}
+          trigger: ${{ inputs.practitest_trigger }}
+          variant: ${{ inputs.practitest_variant }}
           api_token: ${{ secrets.PRACTITEST_PAT }}
           username: ${{ secrets.PRACTITEST_USERNAME }}
           verbose: ${{ inputs.verbose }}
@@ -610,6 +683,9 @@ jobs:
           server_context: ${{ inputs.server_context }}
           playwright_project: ${{ inputs.playwright_project }}
           practitest_url: ${{ needs.tests.outputs.practitest_url }}
+          variant: ${{ inputs.slack_variant }}
+          missing_reports: ${{ needs.tests.outputs.tests_missing || '0' }}
+          release_candidate: ${{ inputs.slack_release_candidate }}
           channel: ${{ inputs.slack_channels }}
           token: ${{ secrets.SLACK_TOKEN }}
           verbose: ${{ inputs.verbose }}

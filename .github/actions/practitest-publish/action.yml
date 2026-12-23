@@ -24,6 +24,14 @@ inputs:
     description: Optional plugin name reported with the build (MANUAL_BUILD_PLUGIN)
     required: false
     default: ""
+  trigger:
+    description: Practitest Trigger custom field value for new Test Sets (PT_TRIGGER, e.g. Scheduled or On-Demand). Empty keeps the env_file value
+    required: false
+    default: ""
+  variant:
+    description: Test Set name variant replacing the browser (PT_TESTSET_VARIANT, e.g. sample for an alternative webapp). Empty keeps the env_file value
+    required: false
+    default: ""
   working_directory:
     description: Folder whose package.json defines the upload script (a local uploader or a suite that depends on a packaged one)
     required: true
@@ -70,6 +78,8 @@ runs:
         MANUAL_BUILD_PLUGIN: ${{ inputs.build_plugin }}
         MANUAL_API_TOKEN: ${{ inputs.api_token }}
         PT_USERNAME: ${{ inputs.username }}
+        PT_TRIGGER: ${{ inputs.trigger }}
+        PT_TESTSET_VARIANT: ${{ inputs.variant }}
         SCRIPT: ${{ inputs.script }}
         ENV_FILE: ${{ inputs.env_file }}
         RESULTS_DIR: ${{ inputs.results_dir }}

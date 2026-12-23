@@ -43,6 +43,15 @@ inputs:
   plugin_version:
     description: Tested plugin version (integration_tests format); empty omits it
     default: ""
+  variant:
+    description: "Tested configuration variant line (integration_tests format, e.g. Webapp: sample or Database: Oracle). Empty omits it"
+    default: ""
+  missing_reports:
+    description: "Number of missing required reports (integration_tests format). Nonzero reports the run as Failed"
+    default: "0"
+  release_candidate:
+    description: "true marks a plugin release candidate run (integration_tests format): (RC) title suffix and Type: Release Candidate"
+    default: "false"
   channel:
     description: Slack channel
     required: true
@@ -73,6 +82,9 @@ runs:
         TESTS_SUMMARY: ${{ inputs.summary }}
         SERVER_VERSION: ${{ inputs.server_version }}
         PLUGIN_VERSION: ${{ inputs.plugin_version }}
+        TEST_VARIANT: ${{ inputs.variant }}
+        RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
+        MISSING_REPORTS: ${{ inputs.missing_reports }}
         SLACK_CHANNEL: ${{ inputs.channel }}
         WORKFLOW_NAME: ${{ github.workflow }}
         PR_NUMBER: ${{ github.event.pull_request.number }}

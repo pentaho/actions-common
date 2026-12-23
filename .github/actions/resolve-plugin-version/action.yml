@@ -1,0 +1,67 @@
+# ******************************************************************************
+#
+# Pentaho
+#
+# Copyright (C) 2026 by Pentaho Canada Inc. : http://www.pentaho.com
+#
+# Use of this software is governed by the Business Source License included
+# in the LICENSE.TXT file.
+#
+# Change Date: 2030-06-15
+# ******************************************************************************
+name: Resolve plugin version
+description: >
+  Resolve the plugin version under test from Artifactory Maven metadata: the latest released
+  version, the latest release candidate (newer than the latest release) or an explicit version,
+  and classify it as released, rc or previous.
+inputs:
+  artifact:
+    description: >
+      Maven artifact path (group path + artifactId, e.g. com/pentaho/pentaho-app-shell-core-assembly)
+      whose maven-metadata.xml lists the plugin versions
+    required: true
+  version:
+    description: "latest-release (or empty), latest-rc or an explicit version (e.g. 0.1.16 or 0.1.19-rc.6)"
+    required: false
+    default: ""
+  release_repository:
+    description: Artifactory Maven repository of released versions
+    required: false
+    default: pntprv-maven-release
+  rc_repository:
+    description: Artifactory Maven repository of release candidates
+    required: false
+    default: pntprv-maven-dev
+  artifactory_url:
+    description: Artifactory base URL (https://<host>/artifactory)
+    required: true
+  access_token:
+    description: JFrog access token used to read the Maven metadata
+    required: true
+outputs:
+  version:
+    description: Resolved plugin version
+    value: ${{ steps.resolve.outputs.version }}
+  repository:
+    description: Artifactory Maven repository holding the resolved version (RC repository for release candidates and snapshots)
+    value: ${{ steps.resolve.outputs.repository }}
+  kind:
+    description: "released (latest release), rc (release candidate) or previous (older release or snapshot)"
+    value: ${{ steps.resolve.outputs.kind }}
+  latest_released:
+    description: Latest released version
+    value: ${{ steps.resolve.outputs.latest_released }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve plugin version
+      id: resolve
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.artifact }}
+        VERSION: ${{ inputs.version }}
+        RELEASE_REPOSITORY: ${{ inputs.release_repository }}
+        RC_REPOSITORY: ${{ inputs.rc_repository }}
+        ARTIFACTORY_URL: ${{ inputs.artifactory_url }}
+        ACCESS_TOKEN: ${{ inputs.access_token }}
+      run: bash "$GITHUB_ACTION_PATH/resolve.sh"

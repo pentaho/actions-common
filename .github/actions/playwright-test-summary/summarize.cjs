@@ -75,9 +75,24 @@ function moduleName(root, file) {
 }
 
 function summarize(root, groupBy = "browser") {
-  const count = () => ({ total: 0, passed: 0, failed: 0, skipped: 0 });
+  const count = () => ({ total: 0, passed: 0, failed: 0, skipped: 0, flaky: 0 });
   const totals = count();
   const browsers = Object.create(null);
+  // Module -> browser labels it reported, used to detect missing reports.
+  const modules = new Map();
+  const capitalize = value => `${value[0].toUpperCase()}${value.slice(1)}`;
+  const trackModule = (module, label) => {
+    if (!modules.has(module)) modules.set(module, new Set());
+    modules.get(module).add(label);
+  };
+  const add = (browser, key, flaky) => {
+    const groups = browser ? [totals, (browsers[browser] ??= count())] : [totals];
+    for (const counts of groups) {
+      counts.total++;
+      counts[key]++;
+      if (flaky && key === "passed") counts.flaky++;
+    }
+  };
   const { ctrf, playwright } = collect(root);
   const parsed = [];
 
@@ -89,49 +104,67 @@ function summarize(root, groupBy = "browser") {
     }
     // Per-test statuses include expected failures as passed; raw CTRF summary counts do not.
     // CTRF suites are either "project > file > title" strings or arrays starting with the project.
-    for (const { status, suite, browser: reportedBrowser } of tests.filter(test => test && typeof test === "object")) {
+    for (const { status, suite, browser: reportedBrowser, flaky } of tests.filter(test => test && typeof test === "object")) {
       const [project] = suiteParts(suite);
       if (project === "setup") continue;
       const explicitBrowser = typeof reportedBrowser === "string" ? reportedBrowser.trim() : "";
       let browser = explicitBrowser || project || "Tests";
       if (groupBy === "module") {
         const module = moduleName(root, file);
-        if (module) browser = `${module} - ${browser[0].toUpperCase()}${browser.slice(1)}`;
+        if (module) {
+          // Module coverage compares labels with the Playwright JSON fallback, which only knows the project.
+          const label = capitalize(project || browser);
+          trackModule(module, label);
+          browser = `${module} - ${label}`;
+        }
       }
       const key = ["pending", "skipped"].includes(status)
         ? "skipped"
         : status === "passed" ? "passed" : "failed";
-      for (const counts of [totals, (browsers[browser] ??= count())]) {
-        counts.total++;
-        counts[key]++;
-      }
+      add(browser, key, flaky === true);
     }
     parsed.push(file);
   }
 
-  if (parsed.length === 0) {
-    const countSuite = suite => {
-      for (const spec of suite.specs || []) {
-        for (const test of spec.tests || []) {
-          if (test.projectName === "setup") continue;
-          const key = test.status === "skipped"
-            ? "skipped"
-            : ["expected", "flaky"].includes(test.status) ? "passed" : "failed";
-          totals.total++;
-          totals[key]++;
-        }
+  // Playwright JSON is the fallback without CTRF reports, per module when grouping by module.
+  const ctrfParsed = parsed.length > 0;
+  const ctrfModules = new Set(parsed.map(file => moduleName(root, file)));
+  const countSuite = (suite, module) => {
+    for (const spec of suite.specs || []) {
+      for (const test of spec.tests || []) {
+        if (test.projectName === "setup") continue;
+        const label = capitalize(test.projectName || "Tests");
+        if (module) trackModule(module, label);
+        const key = test.status === "skipped"
+          ? "skipped"
+          : ["expected", "flaky"].includes(test.status) ? "passed" : "failed";
+        add(module ? `${module} - ${label}` : "", key, test.status === "flaky");
       }
-      for (const child of suite.suites || []) countSuite(child);
-    };
-    for (const file of playwright) {
-      const report = readJson(file);
-      if (!Array.isArray(report?.suites)) continue;
-      for (const suite of report.suites) countSuite(suite);
-      parsed.push(file);
     }
+    for (const child of suite.suites || []) countSuite(child, module);
+  };
+  for (const file of playwright) {
+    const module = groupBy === "module" ? moduleName(root, file) : "";
+    if (ctrfParsed && (!module || ctrfModules.has(module))) continue;
+    const report = readJson(file);
+    if (!Array.isArray(report?.suites)) continue;
+    for (const suite of report.suites) countSuite(suite, module);
+    parsed.push(file);
   }
 
-  return { totals, browsers, parsed, ctrfFound: ctrf.length > 0 && parsed.some(file => ctrf.includes(file)) };
+  return { totals, browsers, modules, parsed, ctrfFound: ctrf.length > 0 && parsed.some(file => ctrf.includes(file)) };
+}
+
+// Expected modules without any report, and modules missing a browser another module reported.
+function missingReports(modules, expected) {
+  const browsers = new Set([...modules.values()].flatMap(labels => [...labels]));
+  const missing = expected.map(titleCase).filter(module => !modules.has(module));
+  for (const [module, labels] of modules) {
+    for (const browser of browsers) {
+      if (!labels.has(browser)) missing.push(`${module} - ${browser}`);
+    }
+  }
+  return missing;
 }
 
 function main() {
@@ -144,7 +177,11 @@ function main() {
   if (!["browser", "module"].includes(groupBy)) {
     throw new Error(`Unsupported summary grouping: ${groupBy}`);
   }
-  const { totals, browsers, parsed, ctrfFound } = summarize(root, groupBy);
+  const expectedModules = (process.env.EXPECTED_MODULES || "").split(/[\s,]+/).filter(Boolean);
+  if (expectedModules.length > 0 && groupBy !== "module") {
+    throw new Error("Expected modules require module grouping.");
+  }
+  const { totals, browsers, modules, parsed, ctrfFound } = summarize(root, groupBy);
   const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
   let guideLink = "";
   if (process.env.REPORT_GUIDE_PATH) {
@@ -162,12 +199,17 @@ function main() {
   }
   const found = parsed.length > 0;
   const line = (name, counts) =>
-    `${name}: ${counts.total} total, ✅ ${counts.passed} passed, ❌ ${counts.failed} failed, ⏭️ ${counts.skipped} skipped`;
+    `${name}: ${counts.total} total, ✅ ${counts.passed} passed, ❌ ${counts.failed} failed, ⏭️ ${counts.skipped} skipped` +
+    (counts.flaky > 0 ? `, 🔁 ${counts.flaky} flaky` : "");
   const browserLines = Object.entries(browsers).map(([name, counts]) =>
     line(summaryFormat === "multiline" ? name[0].toUpperCase() + name.slice(1) : name, counts));
-  const summary = found
-    ? browserLines.join(summaryFormat === "multiline" ? "\n" : "; ") || line("Tests", totals)
-    : "Tests: no results found";
+  const missing = groupBy === "module" ? missingReports(modules, expectedModules) : [];
+  const missingLines = missing.map(name => `${name}: ⚠️ missing report`);
+  const separator = summaryFormat === "multiline" ? "\n" : "; ";
+  const summary = [
+    found ? browserLines.join(separator) || line("Tests", totals) : "Tests: no results found",
+    ...missingLines,
+  ].join(separator);
 
   console.log(summary);
   if (process.env.VERBOSE === "true") {
@@ -187,7 +229,7 @@ function main() {
 
   if (process.env.GITHUB_OUTPUT) {
     const lines = Object.entries(totals).map(([key, value]) => `${key}=${value}`);
-    lines.push(`found=${found}`, `ctrf_found=${ctrfFound}`, `server_version=${version}`);
+    lines.push(`found=${found}`, `ctrf_found=${ctrfFound}`, `server_version=${version}`, `missing=${missing.length}`);
     const delimiter = randomUUID();
     lines.push(`summary<<${delimiter}`, summary, delimiter);
     fs.appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
@@ -203,11 +245,12 @@ function main() {
           `| ${totals.total} | ${totals.passed} | ${totals.failed} | ${totals.skipped} |`,
           "",
           ...browserLines,
+          ...missingLines,
           "",
           `Pentaho Server version: ${version || "unknown"}`,
           ""
         ]
-      : ["## Playwright test results", "", "No test results found.", ""];
+      : ["## Playwright test results", "", "No test results found.", ...missingLines, ""];
     markdown.push(
       `## ${guideLink || "How to inspect failure details locally"}`,
       "",

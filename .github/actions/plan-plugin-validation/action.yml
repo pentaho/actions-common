@@ -1,0 +1,174 @@
+# ******************************************************************************
+#
+# Pentaho
+#
+# Copyright (C) 2026 by Pentaho Canada Inc. : http://www.pentaho.com
+#
+# Use of this software is governed by the Business Source License included
+# in the LICENSE.TXT file.
+#
+# Change Date: 2030-06-15
+# ******************************************************************************
+name: Plan plugin validation
+description: >
+  Plan a scheduled or on-demand plugin validation following the plugin automation pipeline
+  guidelines: apply the per-schedule settings, classify the platform (master, sp or previous),
+  resolve the plugin version (resolve-plugin-version) and decide the Slack channel and Practitest
+  export (resolve-reporting-policy). Scheduled runs always target the current Master platform
+  version with the predefined reporting settings.
+inputs:
+  schedules:
+    description: >
+      Optional per-schedule settings, one line per cron: "<cron> | key=value ...", with keys
+      plugin_version, configuration and test_configuration (e.g. "30 5 * * 3 | configuration=sample").
+      Unlisted schedules use the defaults
+    required: false
+    default: ""
+  master_platform:
+    description: Platform version (server build name) of the current Master
+    required: false
+    default: pdia-master
+  platform_version:
+    description: On-demand platform version (server build name, e.g. pdia-master or pdia-11.0). Empty uses master_platform
+    required: false
+    default: ""
+  platform_build:
+    description: On-demand specific platform build (e.g. 11.1.0.0-123). Empty uses the latest build
+    required: false
+    default: ""
+  plugin_version:
+    description: "latest-release (default), latest-rc, latest-build (latest development build, left to the download) or an explicit version"
+    required: false
+    default: ""
+  configuration:
+    description: standard (default) or the name of an alternative configuration (e.g. sample or Oracle), used as the variant
+    required: false
+    default: ""
+  test_configuration:
+    description: Browser or execution type coverage. Empty uses default_test_configuration
+    required: false
+    default: ""
+  default_test_configuration:
+    description: Standard coverage (e.g. all)
+    required: false
+    default: all
+  alternative_test_configuration:
+    description: Coverage forced for alternative configurations (e.g. chrome). Empty keeps the requested one
+    required: false
+    default: chrome
+  send_slack:
+    description: On-demand Slack notification request (true or false). Scheduled runs always notify
+    required: false
+    default: "true"
+  export_practitest:
+    description: On-demand Practitest export request (true or false). Scheduled runs always request it
+    required: false
+    default: "true"
+  plugin_artifact:
+    description: Maven artifact path whose maven-metadata.xml lists the plugin versions (e.g. com/pentaho/pentaho-app-shell-core-assembly)
+    required: true
+  release_repository:
+    description: Artifactory Maven repository of released versions
+    required: false
+    default: pntprv-maven-release
+  rc_repository:
+    description: Artifactory Maven repository of release candidates and development builds
+    required: false
+    default: pntprv-maven-dev
+  artifactory_url:
+    description: Artifactory base URL (https://<host>/artifactory)
+    required: true
+  access_token:
+    description: JFrog access token used to read the Maven metadata
+    required: true
+  general_channel:
+    description: General automation Slack channel
+    required: false
+    default: pentaho-qa-automation
+  plugin_channel:
+    description: Plugin-specific Slack channel
+    required: true
+outputs:
+  platform_version:
+    description: Platform version (server build name)
+    value: ${{ steps.config.outputs.platform_version }}
+  platform_build:
+    description: Specific platform build. Empty for the latest build
+    value: ${{ steps.config.outputs.platform_build }}
+  platform_kind:
+    description: "master, sp or previous (specific build)"
+    value: ${{ steps.config.outputs.platform_kind }}
+  configuration:
+    description: standard or alternative
+    value: ${{ steps.config.outputs.configuration }}
+  variant:
+    description: Alternative configuration name (e.g. sample). Empty for standard
+    value: ${{ steps.config.outputs.variant }}
+  test_configuration:
+    description: Effective browser or execution type coverage
+    value: ${{ steps.config.outputs.test_configuration }}
+  plugin_version:
+    description: Resolved plugin version. Empty for latest-build
+    value: ${{ steps.plugin.outputs.version }}
+  plugin_repository:
+    description: Artifactory Maven repository of the plugin version
+    value: ${{ steps.plugin.outputs.repository || inputs.rc_repository }}
+  plugin_kind:
+    description: "released, rc or previous (older release or development build)"
+    value: ${{ steps.plugin.outputs.kind || 'previous' }}
+  slack_channel:
+    description: Slack channel to notify. Empty when no notification is sent
+    value: ${{ steps.policy.outputs.slack_channel }}
+  practitest:
+    description: "true when the results are exported to Practitest"
+    value: ${{ steps.policy.outputs.practitest }}
+  trigger:
+    description: "Scheduled or On-Demand (Practitest Trigger field)"
+    value: ${{ steps.policy.outputs.trigger }}
+runs:
+  using: composite
+  steps:
+    - name: Select run configuration
+      id: config
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        SCHEDULE: ${{ github.event.schedule }}
+        SCHEDULES: ${{ inputs.schedules }}
+        MASTER_PLATFORM: ${{ inputs.master_platform }}
+        PLATFORM_VERSION: ${{ inputs.platform_version }}
+        PLATFORM_BUILD: ${{ inputs.platform_build }}
+        PLUGIN_VERSION: ${{ inputs.plugin_version }}
+        CONFIGURATION: ${{ inputs.configuration }}
+        TEST_CONFIGURATION: ${{ inputs.test_configuration }}
+        DEFAULT_TEST_CONFIGURATION: ${{ inputs.default_test_configuration }}
+        ALTERNATIVE_TEST_CONFIGURATION: ${{ inputs.alternative_test_configuration }}
+        SEND_SLACK: ${{ inputs.send_slack }}
+        EXPORT_PRACTITEST: ${{ inputs.export_practitest }}
+      run: bash "$GITHUB_ACTION_PATH/plan.sh"
+
+    # latest-build tests the latest development build, resolved when the plugins are downloaded.
+    - name: Resolve plugin version
+      id: plugin
+      if: ${{ steps.config.outputs.plugin_version != 'latest-build' }}
+      uses: pentaho/actions-common/.github/actions/resolve-plugin-version@stable
+      with:
+        artifact: ${{ inputs.plugin_artifact }}
+        version: ${{ steps.config.outputs.plugin_version }}
+        release_repository: ${{ inputs.release_repository }}
+        rc_repository: ${{ inputs.rc_repository }}
+        artifactory_url: ${{ inputs.artifactory_url }}
+        access_token: ${{ inputs.access_token }}
+
+    - name: Resolve reporting policy
+      id: policy
+      uses: pentaho/actions-common/.github/actions/resolve-reporting-policy@stable
+      with:
+        event_name: ${{ github.event_name }}
+        platform_kind: ${{ steps.config.outputs.platform_kind }}
+        plugin_kind: ${{ steps.plugin.outputs.kind || 'previous' }}
+        configuration: ${{ steps.config.outputs.configuration }}
+        send_slack: ${{ steps.config.outputs.send_slack }}
+        export_practitest: ${{ steps.config.outputs.export_practitest }}
+        general_channel: ${{ inputs.general_channel }}
+        plugin_channel: ${{ inputs.plugin_channel }}
